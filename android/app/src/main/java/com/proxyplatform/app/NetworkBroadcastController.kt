@@ -71,7 +71,8 @@ internal object NetworkBroadcastController {
             } finally {
                 // A failed RPC must not leave the daemon/hotspot orphaned.
                 tetherClient.unbindAndStopDaemon()
-                server(context).stop().getOrThrow()
+                // The privileged server is shared with SIM, proxy, location,
+                // language and timezone. Stopping broadcast must not stop it.
             }
             appendResult(context, "STOP", result)
             result

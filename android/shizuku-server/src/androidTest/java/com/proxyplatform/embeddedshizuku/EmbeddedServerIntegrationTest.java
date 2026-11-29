@@ -39,6 +39,7 @@ public class EmbeddedServerIntegrationTest {
         Log.i("KProxyXShizukuTest", "test entered");
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         String pkg = context.getPackageName();
+        String originalWifi = shell("settings get global wifi_on").trim();
         assertNotNull(context.getPackageManager().resolveContentProvider(pkg + ".embedded-shizuku", 0));
         Log.i("KProxyXShizukuTest", "cleaning previous process");
         shell(EmbeddedServerCommand.stop(pkg));
@@ -104,6 +105,51 @@ public class EmbeddedServerIntegrationTest {
                 diagnostic.destroy();
             }
             Log.i("KProxyXShizukuTest", "Server and UserService RPC survived ADB channel disconnect");
+            // Use the same executor as every production feature, not a
+            // diagnostic-only RPC. Disable Wi-Fi after closing the ADB PTY.
+            try {
+                EmbeddedShellExecutor.execute("svc wifi disable", 5_000);
+                long wifiDeadline = android.os.SystemClock.elapsedRealtime() + 10_000;
+                while (!EmbeddedShellExecutor.execute("settings get global wifi_on", 3_000).trim().equals("0")
+                        && android.os.SystemClock.elapsedRealtime() < wifiDeadline) {
+                    Thread.sleep(200);
+                }
+                assertEquals("Wi-Fi must actually be off", "0",
+                        EmbeddedShellExecutor.execute("settings get global wifi_on", 3_000).trim());
+                assertTrue("Server must remain available without Wi-Fi", Shizuku.pingBinder());
+                assertEquals("2000", EmbeddedShellExecutor.execute("id -u", 3_000).trim());
+                assertEcho(remote.get());
+                String proxy = EmbeddedShellExecutor.execute("settings get global http_proxy", 3_000).trim();
+                // Exercise the feature's read/write/verify path, preserving its value.
+                EmbeddedShellExecutor.execute("settings put global kproxyx_offline_test 1", 3_000);
+                try {
+                    assertEquals("1", EmbeddedShellExecutor.execute(
+                            "settings get global kproxyx_offline_test", 3_000).trim());
+                } finally {
+                    EmbeddedShellExecutor.execute("settings delete global kproxyx_offline_test", 3_000);
+                }
+                assertEquals(proxy, EmbeddedShellExecutor.execute("settings get global http_proxy", 3_000).trim());
+                assertTrue(EmbeddedShellExecutor.execute("echo stdout; echo stderr >&2", 3_000).contains("stderr"));
+                try {
+                    EmbeddedShellExecutor.execute("exit 7", 3_000);
+                    fail("A rejected shell command must not be reported as successful");
+                } catch (java.io.IOException expected) {
+                    assertTrue(expected.getMessage().contains("code 7"));
+                }
+                try {
+                    EmbeddedShellExecutor.execute("exec sleep 10", 200);
+                    fail("A hung command must time out");
+                } catch (java.io.IOException expected) {
+                    assertTrue(expected.getMessage().contains("timed out"));
+                }
+                assertEquals("ok", EmbeddedShellExecutor.execute("echo ok", 3_000).trim());
+                // Broadcast shutdown must not remove the shared privileged server.
+                Shizuku.unbindUserService(args, connection, true);
+                assertEquals("2000", EmbeddedShellExecutor.execute("id -u", 3_000).trim());
+                Log.i("KProxyXShizukuTest", "Production shell commands and UserService survived Wi-Fi off");
+            } finally {
+                if ("1".equals(originalWifi)) shell("svc wifi enable");
+            }
             try { Shizuku.exit(); } catch (Throwable ignored) {}
             long stopDeadline = android.os.SystemClock.elapsedRealtime() + 5_000;
             while (Shizuku.pingBinder() && android.os.SystemClock.elapsedRealtime() < stopDeadline) {

@@ -7,9 +7,10 @@ import android.annotation.SuppressLint
 import com.proxyplatform.app.BuildConfig
 import com.proxyplatform.app.EmbeddedAdbManager
 import com.proxyplatform.embeddedshizuku.EmbeddedServerCommand
+import com.proxyplatform.embeddedshizuku.EmbeddedShellExecutor
 import kotlinx.coroutines.delay
-import android.os.ParcelFileDescriptor
-import moe.shizuku.server.IShizukuService
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import rikka.shizuku.Shizuku
 
 /**
@@ -21,8 +22,9 @@ internal class AdbShizukuServerSession private constructor(
     private val context: Context,
 ) {
     private val adb get() = EmbeddedAdbManager.get(context)
+    private val lifecycleMutex = Mutex()
 
-    suspend fun start(): Result<Unit> = runCatching {
+    suspend fun start(): Result<Unit> = lifecycleMutex.withLock { runCatching {
         // Reuse a live server; restarting it here would destroy an active
         // TetherService and its hotspot when the user presses Start again.
         if (isReady()) return@runCatching
@@ -38,14 +40,24 @@ internal class AdbShizukuServerSession private constructor(
             val serverLog = readRemoteLog().getOrDefault(tr("<تعذر قراءة سجل server>", "<Could not read the server log>"))
             tr("انتهت مهلة انتظار Binder\n$serverLog", "Timed out waiting for Binder\n$serverLog")
         }
-    }
+    } }
 
-    suspend fun stop(): Result<Unit> = runCatching {
+    suspend fun stop(): Result<Unit> = lifecycleMutex.withLock { runCatching {
         stopRemoteProcess()
         check(waitForBinder(expected = false)) { tr("Binder ما زال ظاهراً بعد إيقاف server", "Binder is still available after stopping the server.") }
-    }
+    } }
 
-    fun isReady(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+    fun isReady(): Boolean = runCatching {
+        // A responsive Binder without shell/root permission is not ready.
+        Shizuku.pingBinder() &&
+            Shizuku.getUid() in setOf(0, 2000) &&
+            Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
+    fun execute(command: String, timeoutMs: Long = 15_000L): Result<String> = runCatching {
+        check(isReady()) { tr("الخدمة المحلية غير شغّالة؛ فعّلها من صفحة ADB.", "The local service is not running. Start it from the ADB page.") }
+        EmbeddedShellExecutor.execute(command, timeoutMs)
+    }
 
     fun readRemoteLog(): Result<String> {
         val command = """
@@ -63,16 +75,7 @@ internal class AdbShizukuServerSession private constructor(
         // Binder stays available after Wireless ADB disappears. Use the
         // embedded server's existing, permission-checked process API to read
         // diagnostics without reconnecting Wi-Fi or requiring external apps.
-        val result = if (isReady()) runCatching {
-            val process = IShizukuService.Stub.asInterface(Shizuku.getBinder())
-                .newProcess(arrayOf("/system/bin/sh", "-c", command), null, null)
-            try {
-                ParcelFileDescriptor.AutoCloseInputStream(process.inputStream)
-                    .bufferedReader().use { it.readText() }
-            } finally {
-                runCatching { process.destroy() }
-            }
-        } else adb.execute(command)
+        val result = if (isReady()) execute(command) else adb.execute(command)
         val prefs = context.getSharedPreferences("embedded_server_diagnostics", Context.MODE_PRIVATE)
         result.getOrNull()?.takeIf { it.isNotBlank() }?.let {
             prefs.edit().putString("last_log", it).apply()

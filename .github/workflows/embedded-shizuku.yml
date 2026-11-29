@@ -3,9 +3,19 @@ name: Embedded Shizuku device tests
 on:
   workflow_dispatch:
   push:
-    branches: [feat/embedded-shizuku-server]
+    branches: [main, feat/embedded-shizuku-server, fix/adb-binder-offline]
+    paths:
+      - 'android/app/src/main/java/com/proxyplatform/app/adb/**'
+      - 'android/app/src/main/java/com/proxyplatform/app/WirelessDebuggingManager.kt'
+      - 'android/app/src/main/java/com/proxyplatform/app/PrivilegedCommandDispatcher.kt'
+      - 'android/shizuku-server/**'
+      - 'android/tools/test_embedded_shizuku.sh'
+      - '.github/workflows/embedded-shizuku.yml'
   pull_request:
-    branches: [feat/embedded-shizuku-server]
+    branches: [main, feat/embedded-shizuku-server]
+    paths:
+      - 'android/**'
+      - '.github/workflows/embedded-shizuku.yml'
 
 permissions:
   contents: read

@@ -8,8 +8,11 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import com.proxyplatform.app.adb.AdbPairingNotifier
+import com.proxyplatform.app.adb.AdbShizukuServerSession
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 
-/** Compatibility facade for the UI; all ADB work is performed by EmbeddedAdbManager. */
+/** Wireless ADB starts the local Binder service; features use Binder thereafter. */
 object WirelessDebuggingManager {
     private const val TAG = "WirelessDebuggingManager"
 
@@ -26,6 +29,9 @@ object WirelessDebuggingManager {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return DebuggingState.UNSUPPORTED_ANDROID_VERSION
         }
+        // Wi-Fi and adb_wifi_enabled are startup prerequisites, not liveness
+        // signals. A detached shell service survives their disappearance.
+        if (AdbShizukuServerSession.get(context).isReady()) return DebuggingState.READY
         if (!areDeveloperOptionsEnabled(context)) return DebuggingState.DEVELOPER_DISABLED
         if (!isWirelessDebuggingEnabled(context)) {
             return DebuggingState.WIRELESS_DISABLED
@@ -33,7 +39,6 @@ object WirelessDebuggingManager {
         return runCatching {
             val adb = EmbeddedAdbManager.get(context)
             when {
-                adb.isConnected() -> DebuggingState.READY
                 adb.wasPaired() -> DebuggingState.PAIRED_NOT_CONNECTED
                 else -> DebuggingState.NOT_PAIRED
             }
@@ -70,6 +75,7 @@ object WirelessDebuggingManager {
             EmbeddedAdbManager.get(context).connect(
                 EmbeddedAdbManager.DEFAULT_TIMEOUT_MS
             ).getOrThrow()
+            startLocalService(context)
         }
         result.onSuccess {
             AdvancedOperationLog.output(context, "اتصال Wireless ADB جاهز.")
@@ -83,7 +89,10 @@ object WirelessDebuggingManager {
     fun connect(context: Context, ignoredPort: Int): Boolean {
         AdvancedOperationLog.info(context, "بدء إعادة اتصال Wireless ADB عبر mDNS/TLS.")
         val result = runCatching {
-            EmbeddedAdbManager.get(context).connect(EmbeddedAdbManager.DEFAULT_TIMEOUT_MS).getOrThrow()
+            if (!AdbShizukuServerSession.get(context).isReady()) {
+                EmbeddedAdbManager.get(context).connect(EmbeddedAdbManager.DEFAULT_TIMEOUT_MS).getOrThrow()
+                startLocalService(context)
+            }
         }
         result.onSuccess {
             AdvancedOperationLog.output(context, "تمت إعادة اتصال Wireless ADB.")
@@ -95,47 +104,31 @@ object WirelessDebuggingManager {
     }
 
     fun executeCommandResult(context: Context, command: String): Result<String> {
-        val adb = EmbeddedAdbManager.get(context)
-        val first = runCatching {
-            if (!adb.isConnected()) {
-                AdvancedOperationLog.info(context, "جلسة ADB غير متصلة؛ بدء اتصال TLS قبل الأمر.")
-                adb.connect(EmbeddedAdbManager.DEFAULT_TIMEOUT_MS).getOrThrow()
-            }
-            executeShellCommand(context, adb, command)
+        val server = AdbShizukuServerSession.get(context)
+        return PrivilegedCommandDispatcher(
+            isReady = server::isReady,
+            activate = {
+                val adb = EmbeddedAdbManager.get(context)
+                if (!adb.isConnected()) adb.connect(EmbeddedAdbManager.DEFAULT_TIMEOUT_MS).getOrThrow()
+                startLocalService(context)
+            },
+            executeRemote = { executeShellCommand(context, it) },
+        ).execute(command).onFailure {
+            AdvancedOperationLog.exception(context, "فشل أمر الخدمة المحلية؛ لم تتم إعادة إرسال الأمر", it)
         }
-        if (first.isSuccess) {
-            return first
-        }
-        if (first.exceptionOrNull() is RemoteShellCommandException) {
-            first.exceptionOrNull()?.let { AdvancedOperationLog.exception(context, "رفض Android أمر shell برمز خروج غير صفري؛ لن تتم إعادة إرساله", it) }
-            return first
-        }
+    }
 
-        // Wireless ADB can be dropped by Android after pairing or after the
-        // app has been backgrounded. Reconnect once before reporting failure.
-        first.exceptionOrNull()?.let { AdvancedOperationLog.exception(context, "فشل تنفيذ أمر ADB قبل إعادة المحاولة", it) }
-        val retry = runCatching {
-            Log.w(TAG, "ADB command failed; reconnecting once", first.exceptionOrNull())
-            AdvancedOperationLog.info(context, "إعادة المحاولة مرة واحدة بعد إعادة اتصال ADB.")
-            adb.close()
-            adb.connect(EmbeddedAdbManager.DEFAULT_TIMEOUT_MS).getOrThrow()
-            executeShellCommand(context, adb, command)
-        }
-        retry.onFailure {
-            Log.e(TAG, "ADB shell command failed: $command", it)
-            AdvancedOperationLog.exception(context, "فشل أمر ADB بعد إعادة المحاولة", it)
-        }
-        return retry
+    private fun startLocalService(context: Context) = runBlocking(Dispatchers.IO) {
+        AdbShizukuServerSession.get(context).start().getOrThrow()
     }
 
     private fun executeShellCommand(
         context: Context,
-        adb: EmbeddedAdbManager,
         command: String,
     ): String {
         val wrappedCommand = AdbShellCommand.wrap(command)
         AdvancedOperationLog.command(context, wrappedCommand)
-        val rawResponse = adb.execute(wrappedCommand).getOrThrow()
+        val rawResponse = AdbShizukuServerSession.get(context).execute(wrappedCommand).getOrThrow()
         val response = AdbShellCommand.parse(rawResponse)
         AdvancedOperationLog.output(
             context,
