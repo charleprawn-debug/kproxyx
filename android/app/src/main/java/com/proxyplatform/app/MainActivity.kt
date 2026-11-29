@@ -232,6 +232,18 @@ internal class ApiClient(context: Context) {
     }
 
     private fun execute(path: String, method: String, body: JSONObject?, token: String?): HttpResult {
+        return try {
+            executeOnce(path, method, body, token)
+        } catch (failure: java.io.IOException) {
+            // An idle pooled socket can belong to the previous mobile/Wi-Fi
+            // network. Only an idempotent read may retry once on a fresh socket.
+            if (method != "GET") throw failure
+            client.connectionPool.evictAll()
+            executeOnce(path, method, body, token)
+        }
+    }
+
+    private fun executeOnce(path: String, method: String, body: JSONObject?, token: String?): HttpResult {
         val builder = Request.Builder()
             .url(BuildConfig.API_BASE_URL.trimEnd('/') + path)
             .header("Accept", "application/json")
@@ -1585,6 +1597,7 @@ class MainActivity : ComponentActivity() {
                     val expectedProxy = "127.0.0.1:${ProxyLocalService.localPort(context)}"
                     AdvancedOperationLog.info(context, "أصبح المنفذ المحلي جاهزًا؛ بدء ضبط بروكسي نظام Android.")
                     val proxyResult = AdvancedSystemProxy.apply(context, expectedProxy)
+                    if (proxyResult.isSuccess) api.resetNetworkConnections()
                     val result = if (proxyResult.isFailure) {
                         proxyResult
                     } else {

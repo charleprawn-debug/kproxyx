@@ -3,8 +3,9 @@
 ## Changes
 
 * Reuse up to five HTTP connections for two minutes instead of discarding every
-  connection. Advanced-proxy stop still evicts sockets before returning to direct
-  networking. Logout also evicts sockets.
+  connection. Both advanced-proxy activation and stop evict sockets at the
+  routing transition. Logout also evicts sockets. A GET may retry once on a fresh
+  socket after an I/O failure when mobile/Wi-Fi changes; writes never do.
 * Coalesce **overlapping GETs only**, keyed by endpoint, language and session.
   Completed responses and failures are not cached. Wallet, feature access,
   subscriptions and proxy credentials still come from authenticated requests.
