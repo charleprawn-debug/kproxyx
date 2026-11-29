@@ -13,6 +13,9 @@ import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.util.Log;
 import android.util.Base64;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.UiAutomation;
+import android.view.accessibility.AccessibilityNodeInfo;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -34,8 +37,14 @@ import moe.shizuku.server.IShizukuService;
 @RunWith(AndroidJUnit4.class)
 @SuppressLint("RestrictedApi")
 public class EmbeddedServerIntegrationTest {
-    @Test(timeout = 90_000)
+    @Test(timeout = 180_000)
     public void shellServerDeliversBinderAndStartsUserService() throws Exception {
+        runOfflineScenario(false);
+        runOfflineScenario(true);
+    }
+
+    private void runOfflineScenario(boolean wifiFirst) throws Exception {
+        Log.i("KProxyXShizukuTest", wifiFirst ? "Scenario: Wi-Fi OFF first" : "Scenario: Wireless debugging OFF first");
         Log.i("KProxyXShizukuTest", "test entered");
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         String pkg = context.getPackageName();
@@ -70,9 +79,7 @@ public class EmbeddedServerIntegrationTest {
             while (!"1".equals(shell("settings get global wifi_on").trim())
                     && android.os.SystemClock.elapsedRealtime() < enableDeadline) Thread.sleep(200);
             assertEquals("Test must start with Wi-Fi ON", "1", shell("settings get global wifi_on").trim());
-            shell("settings put global adb_wifi_enabled 1");
-            assertEquals("Test must start with wireless debugging ON", "1",
-                    shell("settings get global adb_wifi_enabled").trim());
+            enableWirelessDebugging();
             // The host runs this exact production command through a real adbd
             // PTY, then disconnects that channel while both Binders are live.
             shell("echo '" + encodedCommand + "' | base64 -d > " + transport + ".tmp && mv "
@@ -93,6 +100,21 @@ public class EmbeddedServerIntegrationTest {
                     shell("test -f " + transport + ".closed && echo closed").contains("closed"));
             Thread.sleep(1_500); // Allow adbd's terminal teardown/death notification to propagate.
             assertTrue("Server died when the startup ADB channel closed", Shizuku.pingBinder());
+            if (wifiFirst) {
+                // Independently reproduce Wi-Fi loss while Wireless debugging
+                // is still enabled; do not mask it by disabling ADB first.
+                assertEquals("1", EmbeddedShellExecutor.execute("settings get global adb_wifi_enabled", 3_000).trim());
+                EmbeddedShellExecutor.execute("svc wifi disable", 5_000);
+                long offDeadline = android.os.SystemClock.elapsedRealtime() + 10_000;
+                while (!"0".equals(EmbeddedShellExecutor.execute("settings get global wifi_on", 3_000).trim())
+                        && android.os.SystemClock.elapsedRealtime() < offDeadline) Thread.sleep(200);
+                assertEquals("0", EmbeddedShellExecutor.execute("settings get global wifi_on", 3_000).trim());
+                Thread.sleep(1_500);
+                assertTrue("Wi-Fi loss while Wireless debugging was ON killed production readiness",
+                        EmbeddedServiceStatus.isReady());
+                assertEquals("2000", EmbeddedShellExecutor.execute("id -u", 3_000).trim());
+                Log.i("KProxyXShizukuTest", "Wi-Fi OFF first: production readiness and shell RPC survived");
+            }
             // This is NOT the same operation as disabling Wi-Fi. The user's
             // reported sequence switches Wireless debugging off in Developer
             // options, which changes adb_wifi_enabled and stops its transport.
@@ -189,6 +211,42 @@ public class EmbeddedServerIntegrationTest {
             shell(EmbeddedServerCommand.stop(pkg));
             shell("rm -f " + transport + ".command " + transport + ".ready " + transport + ".closed");
         }
+    }
+
+    private static void enableWirelessDebugging() throws Exception {
+        // A fresh emulator has no trusted network. Merely writing the setting
+        // gets reverted to zero while Android asks for network consent. Accept
+        // the actual system dialog and wait for a listening TLS server.
+        UiAutomation automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        AccessibilityServiceInfo info = automation.getServiceInfo();
+        info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        automation.setServiceInfo(info);
+        long networkDeadline = android.os.SystemClock.elapsedRealtime() + 15_000;
+        while (!shell("cmd wifi status").toLowerCase(java.util.Locale.ROOT).contains("wifi is connected")
+                && android.os.SystemClock.elapsedRealtime() < networkDeadline) Thread.sleep(250);
+        assertTrue("Emulator must be connected to its Wi-Fi network before enabling Wireless debugging",
+                shell("cmd wifi status").toLowerCase(java.util.Locale.ROOT).contains("wifi is connected"));
+        shell("settings put global adb_wifi_enabled 1");
+        long deadline = android.os.SystemClock.elapsedRealtime() + 20_000;
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+            if (root != null && ("com.android.systemui".equals(String.valueOf(root.getPackageName()))
+                    || "com.android.settings".equals(String.valueOf(root.getPackageName())))) {
+                if (!root.findAccessibilityNodeInfosByText("wireless debugging").isEmpty()) {
+                    for (AccessibilityNodeInfo button : root.findAccessibilityNodeInfosByViewId("android:id/button1")) {
+                        button.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                    }
+                }
+            }
+            String port = shell("getprop service.adb.tls.port").trim();
+            if ("1".equals(shell("settings get global adb_wifi_enabled").trim())
+                    && port.matches("[0-9]+") && Integer.parseInt(port) > 0) {
+                Log.i("KProxyXShizukuTest", "Wireless debugging consent accepted and TLS server is listening");
+                return;
+            }
+            Thread.sleep(250);
+        }
+        fail("Wireless debugging did not enable a real TLS server after network consent");
     }
 
     private static void assertEcho(IBinder service) throws Exception {

@@ -23,9 +23,11 @@ implementation. Binder must be alive, report shell/root UID and grant permission
 
 ## Regression coverage
 
-The device test explicitly:
+The device test runs two independent starts: Wireless debugging OFF first, and
+Wi-Fi OFF first while Wireless debugging is still enabled. Each verifies:
 
-1. Enables Wi-Fi and the Wireless debugging setting; verifies both are ON.
+1. Enables Wi-Fi, accepts Android's network-consent dialog, waits for a real
+   Wireless debugging TLS listener and verifies both settings are ON.
 2. Starts the production launcher through a real adbd PTY.
 3. Closes the bootstrap PTY.
 4. Disables `adb_wifi_enabled` and verifies it is OFF.
