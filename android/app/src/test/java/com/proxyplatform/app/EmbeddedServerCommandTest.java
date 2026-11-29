@@ -5,9 +5,11 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class EmbeddedServerCommandTest {
-    @Test public void launchUsesBootstrapAndExactPid() {
+    @Test public void launchUsesBootstrapAndDaemonPidInsteadOfForkingWrapperPid() {
         String command = EmbeddedServerCommand.start("com.proxyplatform.app.debug");
-        assertTrue(command.contains("P=$!"));
+        assertFalse(command.contains("P=$!"));
+        assertTrue(command.contains("P=$(cat '" + EmbeddedServerCommand.pidPath("com.proxyplatform.app.debug") + "'"));
+        assertTrue(command.contains("kill -0 \"$P\""));
         assertTrue(command.contains("exec /system/bin/app_process"));
         assertTrue(command.contains("export CLASSPATH=\"$APK\""));
         assertTrue(command.contains("com.proxyplatform.embeddedshizuku.EmbeddedServerMain"));
@@ -15,14 +17,15 @@ public class EmbeddedServerCommandTest {
         assertFalse(command.contains("moe.shizuku.privileged.api"));
     }
 
-    @Test public void launchDetachesDescriptorsAndWaitsForPostSetsidPid() {
+    @Test public void launchDetachesBeforeArtAndWaitsForLiveDaemonPid() {
         String command = EmbeddedServerCommand.start("com.proxyplatform.app");
-        assertTrue(command.contains("/system/bin/sh -c 'cd / && exec"));
+        assertTrue(command.contains("/system/bin/setsid /system/bin/sh -c 'trap \"\" HUP; cd / && exec"));
         assertTrue(command.contains("</dev/null >"));
         assertTrue(command.contains("2>&1 &\n"));
         assertTrue(command.contains("umask 077"));
-        assertTrue(command.contains("while [ \"$(cat '"));
-        assertTrue(command.contains("!= \"$P\" ]"));
+        assertTrue(command.contains("while :; do"));
+        assertTrue(command.contains("case \"$P\" in ''|*[!0-9]*)"));
+        assertTrue(command.contains("if kill -0 \"$P\""));
         assertTrue(command.contains("\"$I\" -ge 50"));
     }
     @Test public void debugAndReleaseDoNotShareStateOrProcesses() {
