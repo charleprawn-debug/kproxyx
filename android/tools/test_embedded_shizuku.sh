@@ -2,6 +2,10 @@
 # Keep cleanup/logging in one shell: the emulator action executes each script
 # input line separately and otherwise exits on the first failing command.
 set +e
+if [[ "$(adb shell getprop ro.adb.secure | tr -d '\r')" != "1" ]]; then
+    echo "A secure Android image is required to test a real Wireless debugging TLS listener."
+    exit 1
+fi
 TRANSPORT=/data/local/tmp/kproxyx-transport-test
 adb shell rm -f "$TRANSPORT.command" "$TRANSPORT.launch" "$TRANSPORT.ready" "$TRANSPORT.closed"
 (

@@ -42,6 +42,9 @@ Settings are restored in cleanup. Java unit tests cover command ordering,
 redirection, PID handling, shell syntax, process identity checks and proc parsing.
 
 The CI emulator is controlled over its separate USB/emulator ADB transport.
+CI uses production Google Play system images and requires `ro.adb.secure=1`;
+the default insecure AOSP emulator images do not start a real Wireless debugging
+TLS listener, even when the framework setting is written to one.
 Passing this test does not establish behavior on every OEM or prove the cause
 of a particular physical-device report. In particular, an OS/vendor killing the
 shell process itself, rebooting, revoking debugging authorization, or explicitly
