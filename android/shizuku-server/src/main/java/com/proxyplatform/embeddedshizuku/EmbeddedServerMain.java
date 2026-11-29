@@ -7,6 +7,8 @@ import android.util.Log;
 import java.io.FileOutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 
 /** Keep bootstrap/linkage failures visible even before ShizukuService can load. */
 public final class EmbeddedServerMain {
@@ -28,7 +30,11 @@ public final class EmbeddedServerMain {
             // backgrounding app_process (or retaining its ADB stream) leaves it
             // vulnerable to adbd's terminal/process-group teardown when Wi-Fi
             // is switched off to enable the hotspot.
-            int session = Os.setsid();
+            // Android's public Os API has setsid(), but no getsid(). Read our
+            // own proc status to avoid setsid twice on a session leader.
+            int session = ProcessSession.fromStat(new String(
+                    Files.readAllBytes(Paths.get("/proc/self/stat")), StandardCharsets.US_ASCII));
+            if (session != Process.myPid()) session = Os.setsid();
             String managerPackage = System.getProperty("kproxyx.manager.package");
             try (FileOutputStream pid = new FileOutputStream(EmbeddedServerCommand.pidPath(managerPackage))) {
                 pid.write(Integer.toString(Process.myPid()).getBytes(StandardCharsets.US_ASCII));

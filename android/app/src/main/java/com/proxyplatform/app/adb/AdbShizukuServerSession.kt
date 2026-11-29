@@ -8,6 +8,7 @@ import com.proxyplatform.app.BuildConfig
 import com.proxyplatform.app.EmbeddedAdbManager
 import com.proxyplatform.embeddedshizuku.EmbeddedServerCommand
 import com.proxyplatform.embeddedshizuku.EmbeddedShellExecutor
+import com.proxyplatform.embeddedshizuku.EmbeddedServiceStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,7 +28,10 @@ internal class AdbShizukuServerSession private constructor(
     suspend fun start(): Result<Unit> = lifecycleMutex.withLock { runCatching {
         // Reuse a live server; restarting it here would destroy an active
         // TetherService and its hotspot when the user presses Start again.
-        if (isReady()) return@runCatching
+        if (isReady()) {
+            adb.close().getOrThrow()
+            return@runCatching
+        }
         check(adb.isConnected()) { tr("Wireless ADB غير متصل", "Wireless ADB is not connected.") }
         stopRemoteProcess()
         val packageName = BuildConfig.APPLICATION_ID
@@ -40,6 +44,13 @@ internal class AdbShizukuServerSession private constructor(
             val serverLog = readRemoteLog().getOrDefault(tr("<تعذر قراءة سجل server>", "<Could not read the server log>"))
             tr("انتهت مهلة انتظار Binder\n$serverLog", "Timed out waiting for Binder\n$serverLog")
         }
+        // ADB is only the bootstrap channel. Release it before reporting
+        // success and verify a real command through the independent Binder.
+        // No feature should depend on this TLS connection remaining open.
+        adb.close().getOrThrow()
+        check(execute("id -u", 3_000L).getOrThrow().trim() in setOf("0", "2000")) {
+            tr("لم تستقل الخدمة عن قناة ADB.", "The service did not detach from the ADB channel.")
+        }
     } }
 
     suspend fun stop(): Result<Unit> = lifecycleMutex.withLock { runCatching {
@@ -47,12 +58,7 @@ internal class AdbShizukuServerSession private constructor(
         check(waitForBinder(expected = false)) { tr("Binder ما زال ظاهراً بعد إيقاف server", "Binder is still available after stopping the server.") }
     } }
 
-    fun isReady(): Boolean = runCatching {
-        // A responsive Binder without shell/root permission is not ready.
-        Shizuku.pingBinder() &&
-            Shizuku.getUid() in setOf(0, 2000) &&
-            Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED
-    }.getOrDefault(false)
+    fun isReady(): Boolean = EmbeddedServiceStatus.isReady()
 
     fun execute(command: String, timeoutMs: Long = 15_000L): Result<String> = runCatching {
         check(isReady()) { tr("الخدمة المحلية غير شغّالة؛ فعّلها من صفحة ADB.", "The local service is not running. Start it from the ADB page.") }

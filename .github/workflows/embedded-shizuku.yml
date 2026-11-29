@@ -23,7 +23,7 @@ permissions:
 jobs:
   binder-integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -51,7 +51,9 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
-          target: default
+          # Default AOSP images use ro.adb.secure=0 and do not start an actual
+          # Wireless debugging TLS listener. Test the production adbd path.
+          target: google_apis_playstore
           disable-animations: true
           working-directory: android
           script: bash ./tools/test_embedded_shizuku.sh
