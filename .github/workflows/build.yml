@@ -79,7 +79,7 @@ jobs:
       - name: Build debug APK with dependency retries
         run: |
           for attempt in 1 2 3; do
-            ./gradlew :app:lintDebug :app:testDebugUnitTest :app:assembleDebug --no-daemon && exit 0
+            ./gradlew :app:lintDebug :app:testDebugUnitTest :shizuku-server:testDebugUnitTest :app:assembleDebug --no-daemon && exit 0
             echo "Android dependency/build attempt ${attempt} failed; retrying after 15 seconds..."
             sleep 15
           done

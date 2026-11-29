@@ -13,7 +13,7 @@ public final class EmbeddedServiceStatus {
             int uid = Shizuku.getUid();
             return (uid == 0 || uid == 2000)
                     && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
-        } catch (RuntimeException failure) {
+        } catch (Throwable failure) {
             return false;
         }
     }
