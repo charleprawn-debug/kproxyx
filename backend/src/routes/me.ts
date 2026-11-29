@@ -109,11 +109,12 @@ router.post('/saved-proxies', async (req, res) => {
   if (!name || name.length > 120 || !['http', 'socks5'].includes(protocol) || !host || host.length > 255 || !Number.isInteger(port) || port < 1 || port > 65535 || (authRequired && (!username || !password))) return res.status(400).json({ error: { code: 'SAVED_PROXY_VALIDATION_FAILED', message: localizeError(req, res, 'بيانات البروكسي غير صالحة.') } });
   let id = typeof req.body?.id === 'string' && req.body.id ? req.body.id : crypto.randomUUID();
   if (req.body?.id) {
-    const { data: existing } = await supabaseAdmin.from('user_saved_proxies').select('id,user_id').eq('id', id).maybeSingle();
+    const { data: existing, error: lookupError } = await supabaseAdmin.from('user_saved_proxies').select('id,user_id').eq('id', id).maybeSingle();
+    if (lookupError) return res.status(503).json({ error: { code: 'SAVED_PROXY_UPDATE_FAILED', message: localizeError(req, res, 'تعذر تحديث الاختيار الحالي.') } });
     if (existing && existing.user_id !== req.user!.id) id = crypto.randomUUID();
   }
   const values = { id, user_id: req.user!.id, name, protocol, host, port, auth_required: authRequired, username_encrypted: encryptionService.encrypt(authRequired ? username : ''), password_encrypted: encryptionService.encrypt(authRequired ? password : ''), is_selected: true, updated_at: new Date().toISOString() };
-  const { error: clearError } = await supabaseAdmin.from('user_saved_proxies').update({ is_selected: false }).eq('user_id', req.user!.id);
+  const { error: clearError } = await supabaseAdmin.from('user_saved_proxies').update({ is_selected: false }).eq('user_id', req.user!.id).eq('is_selected', true);
   if (clearError) return res.status(500).json({ error: { code: 'SAVED_PROXY_UPDATE_FAILED', message: localizeError(req, res, 'تعذر تحديث الاختيار الحالي.') } });
   const { data, error } = await supabaseAdmin.from('user_saved_proxies').upsert(values, { onConflict: 'id' }).select('id,name,protocol,host,port,auth_required,is_selected').single();
   if (error) return res.status(400).json({ error: { code: 'SAVED_PROXY_SAVE_FAILED', message: localizeError(req, res, 'تعذر حفظ البروكسي.') } });
@@ -127,7 +128,10 @@ router.delete('/saved-proxies/:id', async (req, res) => {
 });
 
 router.post('/saved-proxies/:id/select', async (req, res) => {
-  const { error: clearError } = await supabaseAdmin.from('user_saved_proxies').update({ is_selected: false }).eq('user_id', req.user!.id);
+  // A missing/foreign ID must not erase the user's existing selection.
+  const target = await supabaseAdmin.from('user_saved_proxies').select('id').eq('id', req.params.id).eq('user_id', req.user!.id).maybeSingle();
+  if (target.error || !target.data) return res.status(404).json({ error: { code: 'SAVED_PROXY_NOT_FOUND', message: localizeError(req, res, 'البروكسي غير موجود.') } });
+  const { error: clearError } = await supabaseAdmin.from('user_saved_proxies').update({ is_selected: false }).eq('user_id', req.user!.id).eq('is_selected', true);
   if (clearError) return res.status(500).json({ error: { code: 'SAVED_PROXY_SELECT_FAILED', message: localizeError(req, res, 'تعذر تحديث الاختيار.') } });
   const { data, error } = await supabaseAdmin.from('user_saved_proxies').update({ is_selected: true, updated_at: new Date().toISOString() }).eq('id', req.params.id).eq('user_id', req.user!.id).select('id').single();
   if (error || !data) return res.status(404).json({ error: { code: 'SAVED_PROXY_NOT_FOUND', message: localizeError(req, res, 'البروكسي غير موجود.') } });
@@ -231,12 +235,17 @@ router.post('/wallet/top-up/requests/:id/verify', async (req, res) => {
 });
 
 router.get('/access', async (req, res) => {
-  const { data, error } = await supabaseAdmin.from('subscriptions').select('status,expires_at,proxy_products(feature_flags),subscription_plans(feature_flags)').eq('user_id', req.user!.id).eq('status', 'active').gt('expires_at', new Date().toISOString());
+  const now = new Date();
+  const [subscriptions, grantsResult] = await Promise.all([
+    supabaseAdmin.from('subscriptions').select('status,expires_at,proxy_products(feature_flags),subscription_plans(feature_flags)').eq('user_id', req.user!.id).eq('status', 'active').gt('expires_at', now.toISOString()),
+    supabaseAdmin.from('user_feature_grants').select('feature_key,enabled,expires_at').eq('user_id', req.user!.id).eq('enabled', true),
+  ]);
+  const { data, error } = subscriptions;
   if (error) return res.status(500).json({ error: { code: 'ACCESS_UNAVAILABLE', message: localizeEnglishMessage(req, res, 'Could not load feature access') } });
   const access = { advanced: false, sim: false, vpn: false, mock_location: false, broadcast: false };
   for (const row of data ?? []) for (const flags of [row.proxy_products, row.subscription_plans]) for (const [key, value] of Object.entries((flags as { feature_flags?: Record<string, boolean> } | null)?.feature_flags ?? {})) if (key in access && value === true) access[key as keyof typeof access] = true;
-  const { data: grants } = await supabaseAdmin.from('user_feature_grants').select('feature_key,enabled,expires_at').eq('user_id', req.user!.id).eq('enabled', true);
-  for (const grant of grants ?? []) if ((!grant.expires_at || new Date(grant.expires_at) > new Date()) && grant.feature_key in access) access[grant.feature_key as keyof typeof access] = true;
+  if (grantsResult.error) return res.status(503).json({ error: { code: 'ACCESS_UNAVAILABLE', message: localizeEnglishMessage(req, res, 'Could not load feature access') } });
+  for (const grant of grantsResult.data ?? []) if ((!grant.expires_at || new Date(grant.expires_at) > now) && grant.feature_key in access) access[grant.feature_key as keyof typeof access] = true;
   return res.json({ data: access });
 });
 
