@@ -40,6 +40,7 @@ public class EmbeddedServerIntegrationTest {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         String pkg = context.getPackageName();
         String originalWifi = shell("settings get global wifi_on").trim();
+        String originalWirelessAdb = shell("settings get global adb_wifi_enabled").trim();
         assertNotNull(context.getPackageManager().resolveContentProvider(pkg + ".embedded-shizuku", 0));
         Log.i("KProxyXShizukuTest", "cleaning previous process");
         shell(EmbeddedServerCommand.stop(pkg));
@@ -64,6 +65,14 @@ public class EmbeddedServerIntegrationTest {
         String encodedCommand = Base64.encodeToString(
                 EmbeddedServerCommand.start(pkg).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
         try {
+            shell("svc wifi enable");
+            long enableDeadline = android.os.SystemClock.elapsedRealtime() + 10_000;
+            while (!"1".equals(shell("settings get global wifi_on").trim())
+                    && android.os.SystemClock.elapsedRealtime() < enableDeadline) Thread.sleep(200);
+            assertEquals("Test must start with Wi-Fi ON", "1", shell("settings get global wifi_on").trim());
+            shell("settings put global adb_wifi_enabled 1");
+            assertEquals("Test must start with wireless debugging ON", "1",
+                    shell("settings get global adb_wifi_enabled").trim());
             // The host runs this exact production command through a real adbd
             // PTY, then disconnects that channel while both Binders are live.
             shell("echo '" + encodedCommand + "' | base64 -d > " + transport + ".tmp && mv "
@@ -74,13 +83,6 @@ public class EmbeddedServerIntegrationTest {
             assertEquals(2000, Shizuku.getUid());
             assertTrue(Shizuku.getVersion() >= 13);
             assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED, Shizuku.checkSelfPermission());
-            Shizuku.bindUserService(args, connection);
-            Log.i("KProxyXShizukuTest", "waiting for UserService Binder");
-            assertTrue("UserService handshake failed", await(bound, pkg, true));
-            assertNotNull(remote.get());
-            assertEquals("kproxyx.integration", remote.get().getInterfaceDescriptor());
-            Log.i("KProxyXShizukuTest", "UserService Binder verified");
-            assertEcho(remote.get());
             shell("touch " + transport + ".ready");
             long deadline = android.os.SystemClock.elapsedRealtime() + 20_000;
             while (!shell("test -f " + transport + ".closed && echo closed").contains("closed")
@@ -91,6 +93,24 @@ public class EmbeddedServerIntegrationTest {
                     shell("test -f " + transport + ".closed && echo closed").contains("closed"));
             Thread.sleep(1_500); // Allow adbd's terminal teardown/death notification to propagate.
             assertTrue("Server died when the startup ADB channel closed", Shizuku.pingBinder());
+            // This is NOT the same operation as disabling Wi-Fi. The user's
+            // reported sequence switches Wireless debugging off in Developer
+            // options, which changes adb_wifi_enabled and stops its transport.
+            EmbeddedShellExecutor.execute("settings put global adb_wifi_enabled 0", 3_000);
+            Thread.sleep(1_500);
+            assertEquals("Wireless debugging must actually be OFF", "0",
+                    EmbeddedShellExecutor.execute("settings get global adb_wifi_enabled", 3_000).trim());
+            assertTrue("Production readiness must ignore the disabled bootstrap transport",
+                    EmbeddedServiceStatus.isReady());
+            assertEquals("2000", EmbeddedShellExecutor.execute("id -u", 3_000).trim());
+            Log.i("KProxyXShizukuTest", "Wireless debugging switch OFF: production readiness and shell RPC survived");
+            // Start a NEW feature after disabling Wireless debugging, not only
+            // an already-bound service whose Binder might still be cached.
+            Shizuku.bindUserService(args, connection);
+            Log.i("KProxyXShizukuTest", "waiting for UserService Binder with wireless debugging off");
+            assertTrue("UserService handshake failed", await(bound, pkg, true));
+            assertNotNull(remote.get());
+            assertEquals("kproxyx.integration", remote.get().getInterfaceDescriptor());
             assertEcho(remote.get());
             // Same permission-checked path as offline diagnostics in the app.
             moe.shizuku.server.IRemoteProcess diagnostic = IShizukuService.Stub.asInterface(Shizuku.getBinder())
@@ -117,6 +137,7 @@ public class EmbeddedServerIntegrationTest {
                 assertEquals("Wi-Fi must actually be off", "0",
                         EmbeddedShellExecutor.execute("settings get global wifi_on", 3_000).trim());
                 assertTrue("Server must remain available without Wi-Fi", Shizuku.pingBinder());
+                assertTrue("Production readiness must remain true with both switches OFF", EmbeddedServiceStatus.isReady());
                 assertEquals("2000", EmbeddedShellExecutor.execute("id -u", 3_000).trim());
                 assertEcho(remote.get());
                 String proxy = EmbeddedShellExecutor.execute("settings get global http_proxy", 3_000).trim();
@@ -156,8 +177,12 @@ public class EmbeddedServerIntegrationTest {
                 Thread.sleep(100);
             }
             assertFalse("Server must stop over Binder without the startup ADB channel", Shizuku.pingBinder());
+            assertFalse("Readiness must not retain a stale successful connection", EmbeddedServiceStatus.isReady());
             Log.i("KProxyXShizukuTest", "Explicit Binder stop verified after ADB channel disconnect");
         } finally {
+            shell("settings " + ("null".equals(originalWirelessAdb) ? "delete global adb_wifi_enabled"
+                    : "put global adb_wifi_enabled " + originalWirelessAdb));
+            shell("svc wifi " + ("1".equals(originalWifi) ? "enable" : "disable"));
             Shizuku.removeBinderReceivedListener(listener);
             try { Shizuku.unbindUserService(args, connection, true); } catch (Throwable ignored) {}
             try { Shizuku.exit(); } catch (Throwable ignored) {}
