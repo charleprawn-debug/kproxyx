@@ -40,12 +40,9 @@ class ProxyLocalService : Service(), CommandServerHandler {
         super.onCreate()
         AdvancedOperationLog.info(this, "إنشاء خدمة البروكسي المحلي.")
         createNotificationChannel()
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_RUNNING, false).apply()
         runCatching {
             startForegroundCompat(tr("جارٍ تجهيز البروكسي المحلي", "Preparing the local proxy"))
-            AdvancedOperationLog.info(this, "بدء تهيئة محرك sing-box الأصلي.")
-            setupLibbox()
-            setupReady = true
-            AdvancedOperationLog.output(this, "اكتملت تهيئة محرك sing-box.")
         }.onFailure { error ->
             Log.e(tag, "Libbox setup failed", error)
             AdvancedOperationLog.exception(this, "فشلت تهيئة sing-box", error)
@@ -70,12 +67,6 @@ class ProxyLocalService : Service(), CommandServerHandler {
             stopTunnel(clearError = true)
             return
         }
-        if (!setupReady) {
-            AdvancedOperationLog.error(this, "رفض بدء البروكسي: محرك sing-box غير جاهز.")
-            recordError("محرك البروكسي الأصلي غير متاح على هذا الجهاز.")
-            stopSelf()
-            return
-        }
         if (commandServer != null) return
 
         val host = intent?.getStringExtra(EXTRA_HOST)?.trim().orEmpty()
@@ -95,6 +86,10 @@ class ProxyLocalService : Service(), CommandServerHandler {
         }
 
         try {
+            if (!setupReady) {
+                setupLibbox()
+                setupReady = true
+            }
             // Recover a previous interrupted session before creating a fresh policy.
             RootWebRtcController.restore(this).getOrThrow()
             if (blockWebRtc) {
@@ -116,7 +111,7 @@ class ProxyLocalService : Service(), CommandServerHandler {
             server.start()
             AdvancedOperationLog.info(this, "بدء CommandServer وتحميل إعداد البروكسي المحلي.")
             server.startOrReloadService(config.readText(), OverrideOptions().apply { autoRedirect = false })
-            commandServer = server
+            check(!destroyed) { tr("أُوقفت الخدمة أثناء بدء الاتصال.", "The service stopped while the connection was starting.") }
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 .putBoolean(KEY_RUNNING, true)
                 .putInt(KEY_LOCAL_PORT, localPort)

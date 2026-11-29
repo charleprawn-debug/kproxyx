@@ -15,6 +15,7 @@ import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
+import java.util.concurrent.Executors
 
 /**
  * Recommended, one-tap connection mode: routes device traffic through a
@@ -31,20 +32,42 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
     private var commandServer: CommandServer? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var setupReady = false
+    private val worker = Executors.newSingleThreadExecutor()
+    private val lifecycle = LatestRequest()
+    @Volatile private var destroyed = false
 
     override fun onCreate() {
         super.onCreate()
         AdvancedOperationLog.info(this, "إنشاء خدمة VPN.")
         createNotificationChannel()
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_RUNNING, false).apply()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val ticket = lifecycle.next()
         if (intent?.action == ACTION_STOP) {
             AdvancedOperationLog.info(this, "استلمت خدمة VPN طلب إيقاف.")
-            stopTunnel(clearError = true)
+            worker.execute { stopTunnel(clearError = true) }
             return START_NOT_STICKY
         }
-        if (commandServer != null) return START_STICKY
+        // Foreground deadline is handled immediately; native setup and teardown
+        // are serialized away from Android's main thread.
+        try {
+            startForegroundCompat(tr("جارٍ تجهيز نفق VPN", "Preparing the VPN tunnel"))
+        } catch (failure: Exception) {
+            recordError("تعذر بدء خدمة VPN: ${failure.javaClass.simpleName}")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        worker.execute {
+            if (!destroyed && lifecycle.isCurrent(ticket)) startTunnel(intent, ticket)
+        }
+        // Never silently restart without the in-memory upstream credentials.
+        return START_NOT_STICKY
+    }
+
+    private fun startTunnel(intent: Intent?, ticket: Long) {
+        if (commandServer != null) return
 
         val host = intent?.getStringExtra(EXTRA_HOST)?.trim().orEmpty()
         val port = intent?.getIntExtra(EXTRA_PORT, 0) ?: 0
@@ -59,10 +82,10 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
             AdvancedOperationLog.error(this, "بيانات upstream لنفق VPN غير صالحة؛ لا تُسجّل بيانات الاعتماد.")
             recordError("أدخل مضيف البروكسي والمنفذ والبروتوكول بشكل صحيح.")
             stopSelf()
-            return START_NOT_STICKY
+            return
         }
 
-        return try {
+        try {
             AdvancedOperationLog.info(this, "بدء نفق VPN: protocol=${protocol.uppercase()}, endpoint=$host:$port, authentication=${username.isNotBlank()}.")
             startForegroundCompat(tr("جارٍ تجهيز نفق VPN", "Preparing the VPN tunnel"))
             if (!setupReady) {
@@ -82,9 +105,13 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
                 allowUdp,
             )
             val server = CommandServer(this, TunPlatformInterface(this))
+            commandServer = server
             server.start()
             server.startOrReloadService(config.readText(), OverrideOptions().apply { autoRedirect = false })
-            commandServer = server
+            if (destroyed || !lifecycle.isCurrent(ticket)) {
+                stopTunnel()
+                return
+            }
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 .putBoolean(KEY_RUNNING, true)
                 .remove(KEY_ERROR)
@@ -92,25 +119,27 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
             getSystemService(NotificationManager::class.java)
                 .notify(NOTIFICATION_ID, notification(tr("نفق VPN نشط", "VPN tunnel is active")))
             AdvancedOperationLog.output(this, "اكتمل تشغيل نفق VPN بنجاح.")
-            START_STICKY
         } catch (error: Exception) {
             AdvancedOperationLog.error(this, "فشل تشغيل نفق VPN: ${error.javaClass.simpleName}: ${error.message ?: "بلا تفاصيل"}")
             recordError("تعذر تشغيل نفق VPN: ${error.message ?: "تحقق من بيانات البروكسي"}")
             stopTunnel()
-            START_NOT_STICKY
         }
     }
 
     override fun onRevoke() {
         // The user revoked VPN access from system settings (or another VPN app took over).
         AdvancedOperationLog.error(this, "ألغى Android إذن VPN أو استحوذ تطبيق VPN آخر على الاتصال.")
-        stopTunnel(clearError = true)
+        lifecycle.next()
+        worker.execute { stopTunnel(clearError = true) }
         super.onRevoke()
     }
 
     override fun onDestroy() {
         AdvancedOperationLog.info(this, "تدمير خدمة VPN.")
-        stopTunnel()
+        destroyed = true
+        lifecycle.next()
+        worker.execute { stopTunnel() }
+        worker.shutdown()
         super.onDestroy()
     }
 
@@ -246,7 +275,10 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
     override fun getSystemProxyStatus(): SystemProxyStatus =
         SystemProxyStatus().apply { available = false; enabled = false }
     override fun serviceReload() = Unit
-    override fun serviceStop() = stopTunnel()
+    override fun serviceStop() {
+        lifecycle.next()
+        if (!worker.isShutdown) worker.execute { stopTunnel() }
+    }
     override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
     override fun triggerNativeCrash() = Unit
     override fun writeDebugMessage(message: String) {

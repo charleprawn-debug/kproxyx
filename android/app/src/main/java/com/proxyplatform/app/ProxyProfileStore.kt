@@ -70,7 +70,7 @@ class ProxyProfileStore(context: Context) : SQLiteOpenHelper(
     }
 
     @Synchronized
-    fun save(profile: SavedProxy): SavedProxy {
+    fun save(profile: SavedProxy, makeSelected: Boolean = true): SavedProxy {
         require(profile.name.isNotBlank()) { "أدخل اسمًا لهذا البروكسي." }
         require(profile.host.isNotBlank()) { "أدخل عنوان البروكسي." }
         require(profile.port in 1..65535) { "المنفذ يجب أن يكون بين 1 و65535." }
@@ -82,7 +82,8 @@ class ProxyProfileStore(context: Context) : SQLiteOpenHelper(
 
         val database = writableDatabase
         val existing = database.query(TABLE, arrayOf("id"), "id = ?", arrayOf(profile.id), null, null, null).use { it.moveToFirst() }
-        val id = if (existing) profile.id else UUID.randomUUID().toString()
+        // Keep server-issued IDs stable, including a profile first seen on another device.
+        val id = profile.id.ifBlank { UUID.randomUUID().toString() }
         val encryptedUsername = ProxyCredentialCipher.encrypt(if (profile.authenticationRequired) profile.username else "")
         val encryptedPassword = ProxyCredentialCipher.encrypt(if (profile.authenticationRequired) profile.password else "")
         val now = System.currentTimeMillis()
@@ -96,22 +97,46 @@ class ProxyProfileStore(context: Context) : SQLiteOpenHelper(
             put("username_cipher", encryptedUsername)
             put("password_cipher", encryptedPassword)
             put("updated_at", now)
-            put("is_selected", 1)
+            put("is_selected", if (makeSelected || profile.selected) 1 else 0)
             if (!existing) put("created_at", now)
         }
         database.beginTransaction()
         try {
-            database.execSQL("UPDATE $TABLE SET is_selected = 0")
+            if (makeSelected) database.execSQL("UPDATE $TABLE SET is_selected = 0 WHERE is_selected = 1")
             if (existing) {
-                database.update(TABLE, values, "id = ?", arrayOf(id))
+                check(database.update(TABLE, values, "id = ?", arrayOf(id)) == 1) { "تعذر تحديث البروكسي المحفوظ." }
             } else {
-                database.insert(TABLE, null, values)
+                database.insertOrThrow(TABLE, null, values)
             }
             database.setTransactionSuccessful()
         } finally {
             database.endTransaction()
         }
-        return profile.copy(id = id, name = profile.name.trim(), host = profile.host.trim(), selected = true)
+        return profile.copy(id = id, name = profile.name.trim(), host = profile.host.trim(), selected = makeSelected || profile.selected)
+    }
+
+    /** One transaction, no rewrites/re-encryption for unchanged remote profiles. */
+    @Synchronized
+    fun mergeRemote(profiles: List<SavedProxy>, shouldApply: () -> Boolean = { true }): List<SavedProxy> {
+        if (profiles.isEmpty() || !shouldApply()) return loadAll()
+        require(profiles.all { it.id.isNotBlank() }) { "معرّف البروكسي غير صالح." }
+        val current = loadAll().associateBy { it.id }
+        val selectedId = profiles.firstOrNull { it.selected }?.id
+            ?: current.values.firstOrNull { it.selected }?.id ?: profiles.first().id
+        val database = writableDatabase
+        database.beginTransaction()
+        try {
+            profiles.forEach { profile ->
+                if (current[profile.id]?.copy(selected = false) != profile.copy(selected = false)) {
+                    save(profile.copy(selected = false), makeSelected = false)
+                }
+            }
+            select(selectedId)
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
+        return loadAll()
     }
 
     @Synchronized
@@ -119,7 +144,7 @@ class ProxyProfileStore(context: Context) : SQLiteOpenHelper(
         val database = writableDatabase
         database.beginTransaction()
         try {
-            database.execSQL("UPDATE $TABLE SET is_selected = 0")
+            database.execSQL("UPDATE $TABLE SET is_selected = 0 WHERE is_selected = 1")
             val updated = ContentValues().apply { put("is_selected", 1) }
             val count = database.update(TABLE, updated, "id = ?", arrayOf(id))
             require(count == 1) { "تعذر العثور على البروكسي المحفوظ." }
@@ -131,16 +156,23 @@ class ProxyProfileStore(context: Context) : SQLiteOpenHelper(
 
     @Synchronized
     fun delete(id: String) {
-        writableDatabase.delete(TABLE, "id = ?", arrayOf(id))
-        val anySelected = readableDatabase.query(TABLE, arrayOf("id"), "is_selected = 1", null, null, null, null).use { it.moveToFirst() }
-        if (!anySelected) {
-            val next = readableDatabase.query(TABLE, arrayOf("id"), null, null, null, null, "updated_at DESC", "1").use {
-                if (it.moveToFirst()) it.getString(0) else null
+        val database = writableDatabase
+        database.beginTransaction()
+        try {
+            database.delete(TABLE, "id = ?", arrayOf(id))
+            val anySelected = database.query(TABLE, arrayOf("id"), "is_selected = 1", null, null, null, null).use { it.moveToFirst() }
+            if (!anySelected) {
+                val next = database.query(TABLE, arrayOf("id"), null, null, null, null, "updated_at DESC", "1").use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+                if (next != null) {
+                    val selected = ContentValues().apply { put("is_selected", 1) }
+                    database.update(TABLE, selected, "id = ?", arrayOf(next))
+                }
             }
-            if (next != null) {
-                val selected = ContentValues().apply { put("is_selected", 1) }
-                writableDatabase.update(TABLE, selected, "id = ?", arrayOf(next))
-            }
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
         }
     }
 
@@ -186,6 +218,7 @@ private object ProxyCredentialCipher {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val IV_LENGTH_BYTES = 12
     private const val TAG_LENGTH_BITS = 128
+    @Volatile private var cachedKey: SecretKey? = null
 
     @Synchronized
     fun encrypt(plaintext: String): String {
@@ -208,8 +241,9 @@ private object ProxyCredentialCipher {
     }
 
     private fun secretKey(): SecretKey {
+        cachedKey?.let { return it }
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { cachedKey = it; return it }
 
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
             init(
@@ -223,7 +257,7 @@ private object ProxyCredentialCipher {
                     .setRandomizedEncryptionRequired(true)
                     .build(),
             )
-            generateKey()
+            generateKey().also { cachedKey = it }
         }
     }
 }

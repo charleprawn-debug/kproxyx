@@ -30,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -69,7 +70,7 @@ internal fun SimScreen(padding: PaddingValues, adbReady: Boolean, onGoToAdb: () 
     val scope = rememberCoroutineScope()
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
 
-    var simCards by remember { mutableStateOf(controller.readSimCards()) }
+    var simCards by remember { mutableStateOf(emptyList<SimCardInfo>()) }
     var selectedSubId by remember { mutableIntStateOf(uiPrefs.getInt(PREF_SELECTED_SUB_ID, -1)) }
     var selectedCountryCode by remember { mutableStateOf(uiPrefs.getString(PREF_COUNTRY_CODE, "").orEmpty()) }
     var customCountryCode by remember { mutableStateOf(uiPrefs.getString(PREF_CUSTOM_COUNTRY_CODE, "").orEmpty()) }
@@ -81,9 +82,43 @@ internal fun SimScreen(padding: PaddingValues, adbReady: Boolean, onGoToAdb: () 
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var showResetConfirmation by remember { mutableStateOf(false) }
+    var operationPending by remember { mutableStateOf(controller.operationPending) }
+    var simRevision by remember { mutableIntStateOf(0) }
     val connected = adbReady
     val selectedSim = simCards.firstOrNull { it.subscriptionId == selectedSubId } ?: simCards.firstOrNull()
     val selectedCarrier = SimNrfrPresets.carriers.firstOrNull { it.id == selectedCarrierId }
+
+    DisposableEffect(controller) {
+        val prefs = context.getSharedPreferences(SimCarrierPrefs.PREFS, Context.MODE_PRIVATE)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == SimCarrierPrefs.SIM_CACHE_TIME || key == SimCarrierPrefs.OUTCOME_TIME ||
+                key == SimCarrierPrefs.OPERATION_PENDING) {
+                scope.launch {
+                    operationPending = controller.operationPending
+                    simRevision++
+                }
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    LaunchedEffect(simRevision) {
+        val (cards, outcome) = withContext(Dispatchers.IO) {
+            controller.readSimCards() to controller.consumeOperationMessage()
+        }
+        simCards = cards
+        outcome?.let { message = it }
+        operationPending = controller.operationPending
+    }
+
+    LaunchedEffect(operationPending) {
+        if (operationPending) {
+            delay(120_000)
+            // One stale-operation recovery, not a continuous polling loop.
+            simRevision++
+        }
+    }
 
     fun persistUiState() {
         uiPrefs.edit()
@@ -99,7 +134,7 @@ internal fun SimScreen(padding: PaddingValues, adbReady: Boolean, onGoToAdb: () 
     suspend fun queueSimRefresh(): Boolean {
         val result = withContext(Dispatchers.IO) { controller.refreshSimCards() }
         result.onSuccess {
-            simCards = controller.readSimCards()
+            simRevision++
             message = tr("تم التحديث", "Updated")
         }.onFailure {
             message = tr("فشل: ${it.message ?: it.javaClass.simpleName}", "Failed: ${it.message ?: it.javaClass.simpleName}")
@@ -110,31 +145,19 @@ internal fun SimScreen(padding: PaddingValues, adbReady: Boolean, onGoToAdb: () 
     fun refreshSimData() {
         scope.launch {
             busy = true
-            simCards = controller.readSimCards()
+            simCards = withContext(Dispatchers.IO) { controller.readSimCards() }
             if (adbReady && !controller.hasSimCache && !controller.operationPending) {
                 queueSimRefresh()
             }
-            controller.consumeOperationMessage()?.let { message = it }
+            withContext(Dispatchers.IO) { controller.consumeOperationMessage() }?.let { message = it }
             busy = false
         }
     }
 
     fun waitForOperationResult() {
-        scope.launch {
-            controller.consumeOperationMessage()?.let {
-                message = it
-                simCards = controller.readSimCards()
-                return@launch
-            }
-            repeat(60) {
-                delay(500)
-                controller.consumeOperationMessage()?.let {
-                    message = it
-                    simCards = controller.readSimCards()
-                    return@launch
-                }
-            }
-        }
+        // The Binder shell command already waited for instrumentation to
+        // finish; preferences notify us immediately, including after resume.
+        simRevision++
     }
 
     fun clearSelections() {
@@ -147,12 +170,12 @@ internal fun SimScreen(padding: PaddingValues, adbReady: Boolean, onGoToAdb: () 
     }
 
     LaunchedEffect(Unit) {
-        simCards = controller.readSimCards()
+        simCards = withContext(Dispatchers.IO) { controller.readSimCards() }
         if (selectedSubId !in simCards.map { it.subscriptionId }) {
             selectedSubId = simCards.firstOrNull()?.subscriptionId ?: -1
             persistUiState()
         }
-        controller.consumeOperationMessage()?.let { message = it }
+        withContext(Dispatchers.IO) { controller.consumeOperationMessage() }?.let { message = it }
         if (controller.operationPending) message = tr("جارٍ التنفيذ…", "In progress…")
         refreshSimData()
     }
@@ -400,7 +423,7 @@ internal fun SimScreen(padding: PaddingValues, adbReady: Boolean, onGoToAdb: () 
                         scope.launch {
                             busy = true
                             val result = withContext(Dispatchers.IO) { controller.saveCarrierConfig(sim, country, carrierName) }
-                            message = if (result.isSuccess) tr("جارٍ التنفيذ…", "In progress…") else controller.consumeOperationMessage() ?: run {
+                            message = if (result.isSuccess) tr("نجح", "Succeeded") else withContext(Dispatchers.IO) { controller.consumeOperationMessage() } ?: run {
                                 val detail = result.exceptionOrNull()?.message ?: tr("تعذر تنفيذ العملية.", "Unable to complete the operation.")
                                 tr("فشل: $detail", "Failed: $detail")
                             }
@@ -434,7 +457,7 @@ internal fun SimScreen(padding: PaddingValues, adbReady: Boolean, onGoToAdb: () 
                             busy = true
                             val result = withContext(Dispatchers.IO) { controller.resetCarrierConfig(sim) }
                             if (result.isSuccess) clearSelections()
-                            message = if (result.isSuccess) tr("جارٍ التنفيذ…", "In progress…") else controller.consumeOperationMessage() ?: run {
+                            message = if (result.isSuccess) tr("نجح", "Succeeded") else withContext(Dispatchers.IO) { controller.consumeOperationMessage() } ?: run {
                                 val detail = result.exceptionOrNull()?.message ?: tr("تعذر تنفيذ العملية.", "Unable to complete the operation.")
                                 tr("فشل: $detail", "Failed: $detail")
                             }

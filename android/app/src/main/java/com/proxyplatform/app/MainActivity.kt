@@ -80,6 +80,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -186,7 +187,11 @@ internal class ApiClient(context: Context) {
     private val appContext = context.applicationContext
     private val store = SessionStore(appContext)
     private val client = OkHttpClient.Builder()
-        .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+        .connectionPool(ConnectionPool(5, 2, TimeUnit.MINUTES))
+        // Purchases/settings writes must not be silently replayed by transport recovery.
+        .retryOnConnectionFailure(false)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -194,6 +199,9 @@ internal class ApiClient(context: Context) {
         .build()
     private val jsonType = "application/json".toMediaType()
     private val refreshLock = Any()
+    private val sessionStateLock = Any()
+    private data class ReadKey(val path: String, val language: Boolean, val session: String?)
+    private val inFlightReads = InFlightReads<ReadKey, JSONObject>()
 
     /** Drop sockets that may still point at the stopped local advanced proxy. */
     fun resetNetworkConnections() {
@@ -224,6 +232,18 @@ internal class ApiClient(context: Context) {
     }
 
     private fun execute(path: String, method: String, body: JSONObject?, token: String?): HttpResult {
+        return try {
+            executeOnce(path, method, body, token)
+        } catch (failure: java.io.IOException) {
+            // An idle pooled socket can belong to the previous mobile/Wi-Fi
+            // network. Only an idempotent read may retry once on a fresh socket.
+            if (method != "GET") throw failure
+            client.connectionPool.evictAll()
+            executeOnce(path, method, body, token)
+        }
+    }
+
+    private fun executeOnce(path: String, method: String, body: JSONObject?, token: String?): HttpResult {
         val builder = Request.Builder()
             .url(BuildConfig.API_BASE_URL.trimEnd('/') + path)
             .header("Accept", "application/json")
@@ -236,7 +256,7 @@ internal class ApiClient(context: Context) {
         }
     }
 
-    private fun saveSession(data: JSONObject) {
+    private fun saveSession(data: JSONObject) = synchronized(sessionStateLock) {
         store.accessToken = data.getString("accessToken")
         data.optString("refreshToken").takeIf { it.isNotBlank() }?.let { store.refreshToken = it }
         data.optLong("expiresAt", 0L).takeIf { it > 0L }?.let { store.expiresAt = it }
@@ -252,11 +272,21 @@ internal class ApiClient(context: Context) {
             return try {
                 val result = execute("/auth/refresh", "POST", JSONObject().put("refreshToken", refreshToken), null)
                 if (result.code !in 200..299) {
-                    store.clear()
+                    // A transient backend failure must not sign the user out.
+                    if (result.code == 401 || result.code == 403) synchronized(sessionStateLock) {
+                        if (store.accessToken == current) store.clear()
+                    }
                     false
                 } else {
-                    saveSession(result.body.getJSONObject("data"))
-                    true
+                    synchronized(sessionStateLock) {
+                        // Logout or another login may have happened during HTTP.
+                        // Never resurrect or replace that newer session.
+                        if (store.accessToken != current) false
+                        else {
+                            saveSession(result.body.getJSONObject("data"))
+                            true
+                        }
+                    }
                 }
             } catch (_: Exception) {
                 false
@@ -267,7 +297,14 @@ internal class ApiClient(context: Context) {
     private fun tokenNeedsRefresh(): Boolean = store.expiresAt > 0L &&
         store.expiresAt <= (System.currentTimeMillis() / 1000L) + 60L
 
-    private fun request(path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
+    private fun request(path: String, method: String = "GET", body: JSONObject? = null): JSONObject =
+        if (method == "GET") {
+            inFlightReads.run(ReadKey(path, AppLanguage.isArabic, store.accessToken)) {
+                requestUnshared(path, method, body)
+            }
+        } else requestUnshared(path, method, body)
+
+    private fun requestUnshared(path: String, method: String, body: JSONObject?): JSONObject {
         AdvancedOperationLog.info(appContext, "HTTP $method $path — بيانات الاعتماد ومتن الطلب لا تُسجّل.")
         return try {
             if (!path.startsWith("/auth/") && tokenNeedsRefresh()) refreshAccessToken(store.accessToken)
@@ -450,7 +487,10 @@ internal class ApiClient(context: Context) {
     fun deleteSavedProxy(id: String) { request("/me/saved-proxies/$id", "DELETE") }
     fun selectSavedProxy(id: String) { request("/me/saved-proxies/$id/select", "POST", JSONObject()) }
     fun loggedIn() = store.accessToken != null
-    fun logout() = store.clear()
+    fun logout() = synchronized(sessionStateLock) {
+        store.clear()
+        client.connectionPool.evictAll()
+    }
 }
 
 internal class AppViewModel(internal val apiClient: ApiClient) : ViewModel() {
@@ -579,6 +619,17 @@ internal class AppViewModel(internal val apiClient: ApiClient) : ViewModel() {
     private var walletLoaded = false
     private var walletDetailsLoaded = false
     private var lastAccountRefreshAt = 0L
+    private val purchaseOptionsRequest = LatestRequest()
+    private val purchaseQuoteRequest = LatestRequest()
+    private var purchaseInProgress = false
+    private var accountRefreshQueued = false
+
+    private fun drainAccountRefresh() {
+        if (accountRefreshQueued && !plansLoading && !walletLoading && !accessLoading) {
+            accountRefreshQueued = false
+            loadPlansAndWallet(force = true)
+        }
+    }
 
     fun updateWirelessState(state: WirelessDebuggingManager.DebuggingState) {
         wirelessState = state
@@ -660,28 +711,46 @@ internal class AppViewModel(internal val apiClient: ApiClient) : ViewModel() {
         finally { marketplaceProvidersLoading = false }
     }
 
-    fun chooseMarketplaceProvider(provider: String) { selectedMarketplaceProvider = provider; purchaseOptions = null; purchaseError = null }
+    fun chooseMarketplaceProvider(provider: String) {
+        if (purchaseInProgress) return
+        purchaseOptionsRequest.next(); purchaseQuoteRequest.next()
+        selectedMarketplaceProvider = provider; purchaseOptions = null; purchaseQuote = null; purchaseError = null
+        purchaseLoading = false
+    }
     // Proxy-Cheap locations are plan-specific. Reload the catalog for the exact
     // plan selected by the user instead of keeping the default plan's locations.
     fun loadPurchaseOptionsFor(provider: String, serviceId: String = "", planId: String = "") = viewModelScope.launch {
+        val ticket = purchaseOptionsRequest.next()
+        purchaseQuoteRequest.next()
         purchaseLoading = true; purchaseError = null; purchaseQuote = null; purchaseOptions = null
-        try { purchaseOptions = withContext(Dispatchers.IO) { apiClient.proxyPurchaseOptions(provider, serviceId, planId) } }
-        catch (failure: Exception) { purchaseError = failure.message ?: tr("تعذر تحميل خيارات الشراء.", "Could not load purchase options.") }
-        finally { purchaseLoading = false }
+        try {
+            val options = withContext(Dispatchers.IO) { apiClient.proxyPurchaseOptions(provider, serviceId, planId) }
+            if (purchaseOptionsRequest.isCurrent(ticket)) purchaseOptions = options
+        }
+        catch (failure: Exception) { if (purchaseOptionsRequest.isCurrent(ticket)) purchaseError = failure.message ?: tr("تعذر تحميل خيارات الشراء.", "Could not load purchase options.") }
+        finally { if (purchaseOptionsRequest.isCurrent(ticket)) purchaseLoading = false }
     }
 
     fun loadProxyQuote(options: ProxyPurchaseOptions, plan: ProxyPurchasePlan, location: ProxyPurchaseLocation) = viewModelScope.launch {
+        val ticket = purchaseQuoteRequest.next()
         purchaseQuote = null
-        try { purchaseQuote = withContext(Dispatchers.IO) { apiClient.proxyQuote(options, plan, location) } }
-        catch (failure: Exception) { purchaseError = failure.message ?: tr("تعذر حساب السعر.", "Could not calculate the price.") }
+        try {
+            val quote = withContext(Dispatchers.IO) { apiClient.proxyQuote(options, plan, location) }
+            if (purchaseQuoteRequest.isCurrent(ticket)) purchaseQuote = quote
+        }
+        catch (failure: Exception) { if (purchaseQuoteRequest.isCurrent(ticket)) purchaseError = failure.message ?: tr("تعذر حساب السعر.", "Could not calculate the price.") }
     }
 
     fun loadPurchaseOptions() = viewModelScope.launch {
         if (purchaseOptions != null || purchaseLoading) return@launch
+        val ticket = purchaseOptionsRequest.next()
         purchaseLoading = true; purchaseError = null
-        try { purchaseOptions = withContext(Dispatchers.IO) { apiClient.proxyPurchaseOptions(selectedMarketplaceProvider) } }
-        catch (failure: Exception) { purchaseError = failure.message ?: tr("تعذر تحميل خيارات الشراء.", "Could not load purchase options.") }
-        finally { purchaseLoading = false }
+        try {
+            val options = withContext(Dispatchers.IO) { apiClient.proxyPurchaseOptions(selectedMarketplaceProvider) }
+            if (purchaseOptionsRequest.isCurrent(ticket)) purchaseOptions = options
+        }
+        catch (failure: Exception) { if (purchaseOptionsRequest.isCurrent(ticket)) purchaseError = failure.message ?: tr("تعذر تحميل خيارات الشراء.", "Could not load purchase options.") }
+        finally { if (purchaseOptionsRequest.isCurrent(ticket)) purchaseLoading = false }
     }
 
     fun loadRemoteProxies() = viewModelScope.launch {
@@ -713,16 +782,22 @@ internal class AppViewModel(internal val apiClient: ApiClient) : ViewModel() {
     }
 
     fun confirmProxyPurchase(options: ProxyPurchaseOptions, plan: ProxyPurchasePlan, location: ProxyPurchaseLocation, username: String, password: String, onSuccess: (PurchasedProxy) -> Unit) = viewModelScope.launch {
+        if (purchaseLoading || purchaseInProgress) return@launch
+        purchaseInProgress = true
         purchaseLoading = true; purchaseError = null
         try {
             val result = withContext(Dispatchers.IO) { apiClient.purchaseProxy(options, plan, location, username, password) }
             purchasedProxy = result; purchaseOptions = null; onSuccess(result)
         } catch (failure: Exception) { purchaseError = failure.message ?: tr("تعذر إتمام شراء البروكسي.", "Could not complete the proxy purchase.") }
-        finally { purchaseLoading = false }
+        finally { purchaseInProgress = false; purchaseLoading = false }
     }
 
     fun clearPurchaseError() { purchaseError = null }
-    fun closePurchase() { purchaseOptions = null; purchaseError = null; purchaseQuote = null; purchasedProxy = null }
+    fun closePurchase() {
+        purchaseOptionsRequest.next(); purchaseQuoteRequest.next()
+        purchaseOptions = null; purchaseError = null; purchaseQuote = null; purchasedProxy = null
+        if (!purchaseInProgress) purchaseLoading = false
+    }
 
     fun loadProfile(force: Boolean = false) = viewModelScope.launch {
         if (profileLoading || (profileLoaded && !force)) return@launch
@@ -753,13 +828,19 @@ internal class AppViewModel(internal val apiClient: ApiClient) : ViewModel() {
     }
 
     fun loadPlansAndWallet(force: Boolean = false) = viewModelScope.launch {
+        // A refresh requested after a purchase must run AFTER an older read,
+        // not be dropped or overwritten by its pre-purchase balance/access.
+        if (force && (plansLoading || walletLoading || accessLoading)) {
+            accountRefreshQueued = true
+            return@launch
+        }
         if (!force && plansLoaded && walletLoaded && accessLoaded) return@launch
-        val shouldLoadPlans = !plansLoaded || force
-        val shouldLoadWallet = !walletLoaded || force
-        val shouldLoadAccess = !accessLoaded || force
-        plansLoading = shouldLoadPlans
-        walletLoading = shouldLoadWallet
-        accessLoading = shouldLoadAccess
+        val shouldLoadPlans = !plansLoading && (!plansLoaded || force)
+        val shouldLoadWallet = !walletLoading && (!walletLoaded || force)
+        val shouldLoadAccess = !accessLoading && (!accessLoaded || force)
+        if (shouldLoadPlans) plansLoading = true
+        if (shouldLoadWallet) walletLoading = true
+        if (shouldLoadAccess) accessLoading = true
         if (shouldLoadPlans) plansError = null
         if (shouldLoadWallet) walletError = null
         if (shouldLoadAccess) accessError = null
@@ -789,17 +870,23 @@ internal class AppViewModel(internal val apiClient: ApiClient) : ViewModel() {
                 }
             }
         }
+        drainAccountRefresh()
     }
 
-    fun refreshAccess() = viewModelScope.launch(Dispatchers.IO) {
-        withContext(Dispatchers.Main) { accessLoading = true; accessError = null }
+    fun refreshAccess() = viewModelScope.launch {
+        if (accessLoading) {
+            accountRefreshQueued = true
+            return@launch
+        }
+        accessLoading = true; accessError = null
         try {
-            val result = apiClient.featureAccess()
-            withContext(Dispatchers.Main) { access = result; accessLoaded = true }
+            access = withContext(Dispatchers.IO) { apiClient.featureAccess() }
+            accessLoaded = true
         } catch (failure: Exception) {
-            withContext(Dispatchers.Main) { accessError = failure.message ?: tr("تعذر التحقق من صلاحيات الحساب.", "Could not check account permissions.") }
+            accessError = failure.message ?: tr("تعذر التحقق من صلاحيات الحساب.", "Could not check account permissions.")
         } finally {
-            withContext(Dispatchers.Main) { accessLoading = false }
+            accessLoading = false
+            drainAccountRefresh()
         }
     }
 
@@ -879,6 +966,9 @@ internal class AppViewModel(internal val apiClient: ApiClient) : ViewModel() {
     }
 
     fun logout() {
+        viewModelScope.coroutineContext.cancelChildren()
+        purchaseOptionsRequest.next(); purchaseQuoteRequest.next()
+        accountRefreshQueued = false
         apiClient.logout()
         loggedIn = false
         products = emptyList()
@@ -901,6 +991,10 @@ internal class AppViewModel(internal val apiClient: ApiClient) : ViewModel() {
         walletLoading = false
         walletError = null
         walletDetailsLoading = false
+        plansLoading = false; subscriptionsLoading = false; profileLoading = false
+        remoteProxiesLoading = false; productsLoading = false; supportMessagesLoading = false
+        purchaseLoading = false; purchaseInProgress = false
+        purchaseOptions = null; purchaseQuote = null; purchasedProxy = null
         walletDetailsError = null
         activationError = null
         activatingPlanId = null
@@ -1020,6 +1114,8 @@ class MainActivity : ComponentActivity() {
     var password by remember { mutableStateOf("") }
     var featureTab by remember { mutableStateOf("connection") }
     val profileStore = remember(context) { ProxyProfileStore(context.applicationContext) }
+    val profileUpdates = remember { LatestRequest() }
+    var profileMutationBusy by remember { mutableStateOf(false) }
     var savedProxies by remember { mutableStateOf(emptyList<SavedProxy>()) }
     var selectedSavedProxyId by remember { mutableStateOf<String?>(null) }
     var running by remember {
@@ -1082,6 +1178,27 @@ class MainActivity : ComponentActivity() {
     }
 
     val coroutineScope = rememberCoroutineScope()
+
+    DisposableEffect(context, mode) {
+        val prefs = context.getSharedPreferences(
+            if (mode == "vpn") ProxyVpnService.PREFS else ProxyLocalService.PREFS,
+            Context.MODE_PRIVATE,
+        )
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            coroutineScope.launch {
+                // Advanced mode is ready only after system-proxy verification.
+                if (!starting && !stopping) {
+                    running = if (mode == "vpn") ProxyVpnService.isRunning(context) else ProxyLocalService.isRunning(context)
+                    if (!running) {
+                        val failure = if (mode == "vpn") ProxyVpnService.lastError(context) else ProxyLocalService.lastError(context)
+                        if (failure != null) error = failure
+                    }
+                }
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 
     LaunchedEffect(Unit) {
         // A killed process cannot run onDestroy. Keep the journal until cleanup succeeds.
@@ -1169,7 +1286,9 @@ class MainActivity : ComponentActivity() {
     }
 
     fun selectProxyProfile(profile: SavedProxy) {
-        if (running || starting || stopping) return
+        if (running || starting || stopping || checkingEndpoint || profileMutationBusy) return
+        profileUpdates.next()
+        profileMutationBusy = true
         error = null
         selectedSavedProxyId = profile.id
         protocol = profile.protocol
@@ -1181,14 +1300,19 @@ class MainActivity : ComponentActivity() {
         coroutineScope.launch {
             runCatching { withContext(Dispatchers.IO) { profileStore.select(profile.id); api.selectSavedProxy(profile.id) } }
                 .onFailure { AdvancedOperationLog.exception(context, "تعذرت مزامنة اختيار البروكسي بالخادم؛ بقي الاختيار المحلي متاحًا للاتصال.", it) }
+            profileMutationBusy = false
         }
     }
 
     fun saveProxyProfile(candidate: SavedProxy) {
+        if (running || starting || stopping || checkingEndpoint || profileMutationBusy) return
+        profileUpdates.next()
+        profileMutationBusy = true
         coroutineScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     val saved = api.saveSavedProxy(profileStore.save(candidate))
+                    profileStore.save(saved)
                     profileStore.loadAll() to saved
                 }
             }.onSuccess { (profiles, saved) ->
@@ -1203,11 +1327,14 @@ class MainActivity : ComponentActivity() {
                 error = null
                 AdvancedOperationLog.output(context, "حُفظ إعداد بروكسي محليًا في قاعدة البيانات المشفرة.")
             }.onFailure { error = ProxyFailureMessages.savedProxy(it.message, tr("حفظ البروكسي", "save proxy")) }
+            profileMutationBusy = false
         }
     }
 
     fun deleteProxyProfile(profile: SavedProxy) {
-        if (running || starting || stopping) return
+        if (running || starting || stopping || checkingEndpoint || profileMutationBusy) return
+        profileUpdates.next()
+        profileMutationBusy = true
         coroutineScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
@@ -1219,12 +1346,19 @@ class MainActivity : ComponentActivity() {
                 savedProxies = profiles
                 val selectedProfile = profiles.firstOrNull { it.selected } ?: profiles.firstOrNull()
                 selectedSavedProxyId = selectedProfile?.id
-                if (selectedProfile != null) selectProxyProfile(selectedProfile)
+                if (selectedProfile != null) {
+                    // Selection is already committed by delete(); do not send
+                    // a redundant local write and network round trip here.
+                    protocol = selectedProfile.protocol; host = selectedProfile.host
+                    port = selectedProfile.port.toString(); auth = selectedProfile.authenticationRequired
+                    username = selectedProfile.username; password = selectedProfile.password
+                }
                 else {
                     selectedSavedProxyId = null
                     host = ""; port = ""; username = ""; password = ""; auth = false
                 }
             }.onFailure { error = ProxyFailureMessages.savedProxy(it.message, tr("حذف البروكسي المحفوظ", "delete saved proxy")) }
+            profileMutationBusy = false
         }
     }
 
@@ -1308,28 +1442,44 @@ class MainActivity : ComponentActivity() {
     }
 
     LaunchedEffect(Unit) {
+        // Render encrypted local profiles before waiting on the network.
+        val ticket = profileUpdates.next()
+        suspend fun showProfiles(profiles: List<SavedProxy>) {
+            if (!profileUpdates.isCurrent(ticket)) return
+            savedProxies = profiles
+            // Reopening an already connected screen must still display its
+            // saved profiles. Never replace an in-flight user's chosen profile.
+            if ((running || starting || checkingEndpoint) && selectedSavedProxyId != null) return
+            val selectedProfile = profiles.firstOrNull { it.selected } ?: profiles.firstOrNull()
+            if (selectedProfile != null) {
+                selectedSavedProxyId = selectedProfile.id
+                protocol = selectedProfile.protocol; host = selectedProfile.host
+                port = selectedProfile.port.toString(); auth = selectedProfile.authenticationRequired
+                username = selectedProfile.username; password = selectedProfile.password
+            }
+        }
+        runCatching { withContext(Dispatchers.IO) { profileStore.loadAll() } }
+            .onSuccess { showProfiles(it) }
+            .onFailure { AdvancedOperationLog.error(context, "تعذر قراءة البروكسيات المحلية المشفرة.") }
+        runCatching {
+            val remote = withContext(Dispatchers.IO) { api.savedProxies() }
+            if (profileUpdates.isCurrent(ticket) && !profileMutationBusy && !running && !starting && !checkingEndpoint) {
+                val merged = withContext(Dispatchers.IO) {
+                    profileStore.mergeRemote(remote) { profileUpdates.isCurrent(ticket) }
+                }
+                showProfiles(merged)
+            }
+        }.onFailure {
+            // A network error must not hide a working, saved local profile.
+            if (savedProxies.isEmpty()) error = ProxyFailureMessages.savedProxy(it.message, tr("تحميل البروكسيات المحفوظة", "load saved proxies"))
+            AdvancedOperationLog.error(context, "تعذرت مزامنة البروكسيات؛ بقيت البيانات المحلية متاحة.")
+        }
+    }
+
+    LaunchedEffect(Unit) {
         if (!ProxyVpnService.isRunning(context) && !ProxyLocalService.isRunning(context)) {
             ProxyLocationController.recoverStaleFusedMockMode(context)
         }
-        runCatching { withContext(Dispatchers.IO) { api.savedProxies().ifEmpty { profileStore.loadAll() } } }
-            .onSuccess { profiles ->
-                profiles.forEach { profile -> runCatching { profileStore.save(profile) } }
-                savedProxies = profiles
-                val selectedProfile = profiles.firstOrNull { it.selected } ?: profiles.firstOrNull()
-                if (selectedProfile != null) {
-                    selectedSavedProxyId = selectedProfile.id
-                    protocol = selectedProfile.protocol
-                    host = selectedProfile.host
-                    port = selectedProfile.port.toString()
-                    auth = selectedProfile.authenticationRequired
-                    username = selectedProfile.username
-                    password = selectedProfile.password
-                }
-            }
-            .onFailure {
-                error = ProxyFailureMessages.savedProxy(it.message, tr("فتح قاعدة بيانات البروكسيات المحفوظة", "open the saved proxies database"))
-                AdvancedOperationLog.error(context, "تعذر تحميل بيانات اعتماد البروكسي المشفرة.")
-            }
         if (!ProxyLocalService.isRunning(context) &&
             (AdvancedSystemProxy.hasPendingRestore(context) ||
                 AdvancedProxyTimezoneController.hasPendingRestore(context) ||
@@ -1450,6 +1600,7 @@ class MainActivity : ComponentActivity() {
                     val expectedProxy = "127.0.0.1:${ProxyLocalService.localPort(context)}"
                     AdvancedOperationLog.info(context, "أصبح المنفذ المحلي جاهزًا؛ بدء ضبط بروكسي نظام Android.")
                     val proxyResult = AdvancedSystemProxy.apply(context, expectedProxy)
+                    if (proxyResult.isSuccess) api.resetNetworkConnections()
                     val result = if (proxyResult.isFailure) {
                         proxyResult
                     } else {
@@ -1621,6 +1772,7 @@ class MainActivity : ComponentActivity() {
     }
 
     fun requestStart() {
+        if (running || starting || stopping || checkingEndpoint || profileMutationBusy) return
         val parsedPort = port.toIntOrNull()
         if (selectedSavedProxyId == null) {
             error = tr("أضف بروكسيًا واحفظه ثم اختره قبل بدء الاتصال.", "Add and save a proxy, then select it before connecting.")
@@ -1641,7 +1793,10 @@ class MainActivity : ComponentActivity() {
             "فحص البروكسي قبل بدء الوضع=${mode.uppercase()}، endpoint=$host:$parsedPort، protocol=${protocol.uppercase()}، auth=$auth، target=1.1.1.1:443، TCP/read timeout=${ProxyEndpointProbe.DEFAULT_TIMEOUT_MS}ms؛ لا تُسجّل كلمات المرور."
         )
         coroutineScope.launch {
-            val probe = withContext(Dispatchers.IO) {
+            // Independent TCP and optional UDP capability probes overlap.
+            // TCP remains mandatory; an unavailable UDP association never blocks TCP.
+            val (probe, udpSupported) = supervisorScope {
+            val tcp = async(Dispatchers.IO) {
                 ProxyEndpointProbe.check(
                     host,
                     parsedPort!!,
@@ -1651,6 +1806,15 @@ class MainActivity : ComponentActivity() {
                     trace = { stage -> AdvancedOperationLog.info(context, "فحص البروكسي: $stage") },
                 )
             }
+            val udp = async(Dispatchers.IO) {
+                protocol == "socks5" && ProxyEndpointProbe.checkSocks5UdpAssociation(
+                    host, parsedPort!!, if (auth) username else "", if (auth) password else "",
+                    timeoutMs = 2500,
+                    trace = { stage -> AdvancedOperationLog.info(context, "فحص SOCKS5 UDP: $stage") },
+                ).isSuccess
+            }
+            tcp.await() to udp.await()
+            }
             if (probe.isFailure) {
                 checkingEndpoint = false
                 val failure = probe.exceptionOrNull()
@@ -1659,25 +1823,12 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
 
-            var allowUdp = false
             if (protocol == "socks5") {
-                AdvancedOperationLog.info(context, "فحص دعم UDP اختياري؛ فشل الفحص لن يمنع اتصال TCP.")
-                val udpProbe = withContext(Dispatchers.IO) {
-                    ProxyEndpointProbe.checkSocks5UdpAssociation(
-                        host,
-                        parsedPort!!,
-                        if (auth) username else "",
-                        if (auth) password else "",
-                        timeoutMs = 2500,
-                        trace = { stage -> AdvancedOperationLog.info(context, "فحص SOCKS5 UDP: $stage") },
-                    )
-                }
-                allowUdp = udpProbe.isSuccess
-                if (allowUdp) AdvancedOperationLog.info(context, "يدعم البروكسي UDP؛ سيتم تمرير WebRTC عبره.")
+                if (udpSupported) AdvancedOperationLog.info(context, "يدعم البروكسي UDP؛ سيتم تمرير WebRTC عبره.")
                 else AdvancedOperationLog.info(context, "لا يدعم البروكسي UDP أو لم يرد؛ سيتم تشغيل TCP فقط بدون رفض الاتصال.")
             }
             checkingEndpoint = false
-            if (mode == "vpn") requestStartVpn(allowUdp) else requestStartAdvanced(allowUdp)
+            if (mode == "vpn") requestStartVpn(udpSupported) else requestStartAdvanced(udpSupported)
         }
     }
 
@@ -1687,7 +1838,12 @@ class MainActivity : ComponentActivity() {
 
     LaunchedEffect(starting, mode) {
         if (starting && mode == "vpn") {
-            delay(1500)
+            val deadline = android.os.SystemClock.elapsedRealtime() + 20_000L
+            do {
+                delay(100)
+            } while (!ProxyVpnService.isRunning(context) &&
+                ProxyVpnService.lastError(context) == null &&
+                android.os.SystemClock.elapsedRealtime() < deadline)
             running = ProxyVpnService.isRunning(context)
             if (!running) {
                 error = ProxyFailureMessages.connection(
@@ -1808,7 +1964,7 @@ class MainActivity : ComponentActivity() {
             SavedProxyManagerCard(
                 profiles = savedProxies,
                 selectedId = selectedSavedProxyId,
-                enabled = !running && !starting && !checkingEndpoint && !stopping,
+                enabled = !running && !starting && !checkingEndpoint && !stopping && !profileMutationBusy,
                 onSelect = { selectProxyProfile(it) },
                 onSave = { saveProxyProfile(it) },
                 onDelete = { deleteProxyProfile(it) },
@@ -1905,7 +2061,7 @@ class MainActivity : ComponentActivity() {
             }
             Button(
                 onClick = { if (running) stopProxy() else requestStart() },
-                enabled = if (running) !stopping && !rootBusy else !starting && !checkingEndpoint && !stopping && !rootBusy && canConnect,
+                enabled = if (running) !stopping && !rootBusy else !starting && !checkingEndpoint && !stopping && !rootBusy && !profileMutationBusy && canConnect,
                 modifier = Modifier.fillMaxWidth().height(54.dp),
                 shape = RoundedCornerShape(17.dp),
                 colors = if (running) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
