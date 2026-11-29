@@ -13,8 +13,6 @@ import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.util.Log;
 import android.util.Base64;
-import android.app.UiAutomation;
-import org.lsposed.hiddenapibypass.HiddenApiBypass;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -215,9 +213,9 @@ public class EmbeddedServerIntegrationTest {
     private static void enableWirelessDebugging() throws Exception {
         // A fresh emulator has no trusted network. Merely writing the setting
         // gets reverted to zero. Authorize the emulator's virtual network using
-        // the same framework API as Settings, under test-only shell permission.
-        // Drop the identity BEFORE exercising ordinary application Binder RPC.
-        UiAutomation automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        // the same framework API as Settings, in a test-only shell-UID helper.
+        // Adopting permission in an app does not change its SELinux domain and
+        // cannot make the adb service visible. The test client stays unprivileged.
         long networkDeadline = android.os.SystemClock.elapsedRealtime() + 15_000;
         while (!shell("cmd wifi status").toLowerCase(java.util.Locale.ROOT).contains("wifi is connected")
                 && android.os.SystemClock.elapsedRealtime() < networkDeadline) Thread.sleep(250);
@@ -226,19 +224,12 @@ public class EmbeddedServerIntegrationTest {
         java.util.regex.Matcher bssid = java.util.regex.Pattern.compile(
                 "(?i)BSSID:\\s*([0-9a-f:]{17})").matcher(shell("cmd wifi status"));
         assertTrue("Virtual Wi-Fi network must expose a BSSID", bssid.find());
-        HiddenApiBypass.addHiddenApiExemptions("L");
-        automation.adoptShellPermissionIdentity("android.permission.MANAGE_DEBUGGING");
-        try {
-            IBinder binder = (IBinder) Class.forName("android.os.ServiceManager")
-                    .getMethod("getService", String.class).invoke(null, "adb");
-            Object manager = Class.forName("android.debug.IAdbManager$Stub")
-                    .getMethod("asInterface", IBinder.class).invoke(null, binder);
-            Class.forName("android.debug.IAdbManager")
-                    .getMethod("allowWirelessDebugging", boolean.class, String.class)
-                    .invoke(manager, true, bssid.group(1));
-        } finally {
-            automation.dropShellPermissionIdentity();
-        }
+        String apk = InstrumentationRegistry.getInstrumentation().getContext().getApplicationInfo().sourceDir;
+        String authorization = shell("CLASSPATH='" + apk + "' /system/bin/app_process /system/bin "
+                + WirelessDebuggingTestSetup.class.getName() + " '" + bssid.group(1) + "'");
+        assertTrue("Shell network-consent helper failed: "
+                        + authorization.substring(0, Math.min(1_500, authorization.length())),
+                authorization.contains("virtual-network-authorized"));
         long deadline = android.os.SystemClock.elapsedRealtime() + 20_000;
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
             String port = shell("getprop service.adb.tls.port").trim();

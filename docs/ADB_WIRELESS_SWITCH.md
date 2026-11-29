@@ -27,7 +27,7 @@ The device test runs two independent starts: Wireless debugging OFF first, and
 Wi-Fi OFF first while Wireless debugging is still enabled. Each verifies:
 
 1. Enables Wi-Fi, authorizes the emulator network through Android's framework
-   API with test-only shell permission (dropped before verification), waits for a real
+   API from a test-only shell-UID helper (the test client remains unprivileged), waits for a real
    Wireless debugging TLS listener and verifies both settings are ON.
 2. Starts the production launcher through a real adbd PTY.
 3. Closes the bootstrap PTY.
