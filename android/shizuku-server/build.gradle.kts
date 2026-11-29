@@ -35,4 +35,5 @@ dependencies {
     androidTestImplementation("dev.rikka.shizuku:provider:13.1.5")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
 }

@@ -13,9 +13,8 @@ import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.util.Log;
 import android.util.Base64;
-import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
-import android.view.accessibility.AccessibilityNodeInfo;
+import org.lsposed.hiddenapibypass.HiddenApiBypass;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -215,29 +214,33 @@ public class EmbeddedServerIntegrationTest {
 
     private static void enableWirelessDebugging() throws Exception {
         // A fresh emulator has no trusted network. Merely writing the setting
-        // gets reverted to zero while Android asks for network consent. Accept
-        // the actual system dialog and wait for a listening TLS server.
+        // gets reverted to zero. Authorize the emulator's virtual network using
+        // the same framework API as Settings, under test-only shell permission.
+        // Drop the identity BEFORE exercising ordinary application Binder RPC.
         UiAutomation automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
-        AccessibilityServiceInfo info = automation.getServiceInfo();
-        info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
-        automation.setServiceInfo(info);
         long networkDeadline = android.os.SystemClock.elapsedRealtime() + 15_000;
         while (!shell("cmd wifi status").toLowerCase(java.util.Locale.ROOT).contains("wifi is connected")
                 && android.os.SystemClock.elapsedRealtime() < networkDeadline) Thread.sleep(250);
         assertTrue("Emulator must be connected to its Wi-Fi network before enabling Wireless debugging",
                 shell("cmd wifi status").toLowerCase(java.util.Locale.ROOT).contains("wifi is connected"));
-        shell("settings put global adb_wifi_enabled 1");
+        java.util.regex.Matcher bssid = java.util.regex.Pattern.compile(
+                "(?i)BSSID:\\s*([0-9a-f:]{17})").matcher(shell("cmd wifi status"));
+        assertTrue("Virtual Wi-Fi network must expose a BSSID", bssid.find());
+        HiddenApiBypass.addHiddenApiExemptions("L");
+        automation.adoptShellPermissionIdentity("android.permission.MANAGE_DEBUGGING");
+        try {
+            IBinder binder = (IBinder) Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class).invoke(null, "adb");
+            Object manager = Class.forName("android.debug.IAdbManager$Stub")
+                    .getMethod("asInterface", IBinder.class).invoke(null, binder);
+            Class.forName("android.debug.IAdbManager")
+                    .getMethod("allowWirelessDebugging", boolean.class, String.class)
+                    .invoke(manager, true, bssid.group(1));
+        } finally {
+            automation.dropShellPermissionIdentity();
+        }
         long deadline = android.os.SystemClock.elapsedRealtime() + 20_000;
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
-            AccessibilityNodeInfo root = automation.getRootInActiveWindow();
-            if (root != null && ("com.android.systemui".equals(String.valueOf(root.getPackageName()))
-                    || "com.android.settings".equals(String.valueOf(root.getPackageName())))) {
-                if (!root.findAccessibilityNodeInfosByText("wireless debugging").isEmpty()) {
-                    for (AccessibilityNodeInfo button : root.findAccessibilityNodeInfosByViewId("android:id/button1")) {
-                        button.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-                    }
-                }
-            }
             String port = shell("getprop service.adb.tls.port").trim();
             if ("1".equals(shell("settings get global adb_wifi_enabled").trim())
                     && port.matches("[0-9]+") && Integer.parseInt(port) > 0) {
@@ -246,7 +249,10 @@ public class EmbeddedServerIntegrationTest {
             }
             Thread.sleep(250);
         }
-        fail("Wireless debugging did not enable a real TLS server after network consent");
+        fail("Wireless debugging did not enable TLS after network consent; enabled="
+                + shell("settings get global adb_wifi_enabled").trim()
+                + ", tlsPort=" + shell("getprop service.adb.tls.port").trim()
+                + ", secure=" + shell("getprop ro.adb.secure").trim());
     }
 
     private static void assertEcho(IBinder service) throws Exception {
