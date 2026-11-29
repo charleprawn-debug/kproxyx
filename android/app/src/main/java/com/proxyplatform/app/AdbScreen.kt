@@ -205,7 +205,7 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
                             KUNSecondaryButton(tr("فتح إعدادات الهاتف", "Open phone settings"), ::openDeveloperSettings)
                         }
                         WirelessDebuggingManager.DebuggingState.WIRELESS_DISABLED -> {
-                            AdbStep("1", tr("فعّل التصحيح اللاسلكي", "Enable wireless debugging"), tr("من خيارات المطوّر، فعّل Wireless debugging وأبقِ الهاتف على شبكة Wi‑Fi.", "In Developer options, enable Wireless debugging and keep the phone connected to Wi‑Fi."))
+                            AdbStep("1", tr("فعّل التصحيح اللاسلكي", "Enable wireless debugging"), tr("فعّل Wireless debugging واتصل بـWi‑Fi لبدء الخدمة فقط. بعد ظهور جاهز لا تحتاج الخدمة إلى الواي فاي.", "Enable Wireless debugging and connect to Wi‑Fi only to start the service. Once ready, the service does not need Wi‑Fi."))
                             KUNSecondaryButton(tr("فتح إعدادات التصحيح اللاسلكي", "Open wireless debugging settings"), ::openDeveloperSettings)
                         }
                         WirelessDebuggingManager.DebuggingState.NOT_PAIRED -> {
@@ -249,7 +249,7 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
                             )
                         }
                         WirelessDebuggingManager.DebuggingState.PAIRED_NOT_CONNECTED -> {
-                            AdbStep("1", tr("الاقتران محفوظ", "Pairing saved"), tr("يبدو أن الاتصال انقطع. تأكد من بقاء Wireless debugging مفعّلًا وعلى الشبكة نفسها.", "The connection appears to have been lost. Make sure Wireless debugging remains enabled and the phone is on the same network."))
+                            AdbStep("1", tr("الاقتران محفوظ", "Pairing saved"), tr("الخدمة المحلية متوقفة. فعّل Wi‑Fi والتصحيح اللاسلكي لبدئها مجددًا؛ لا تحتاج رمزًا جديدًا ما دام الاقتران محفوظًا.", "The local service is stopped. Enable Wi‑Fi and wireless debugging to start it again. No new code is needed while pairing is saved."))
                             KUNPrimaryButton(
                                 text = tr("إعادة الاتصال", "Reconnect"),
                                 onClick = {
@@ -300,7 +300,7 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
                             }
                         }
                         WirelessDebuggingManager.DebuggingState.READY -> {
-                            AdbInfoNote(tr("الاتصال جاهز. لا حاجة إلى إدخال عنوان IP أو منفذ.", "The connection is ready. No IP address or port is required."))
+                            AdbInfoNote(tr("الخدمة المحلية جاهزة. يمكنك إطفاء Wi‑Fi أو التصحيح اللاسلكي؛ أوامر الميزات تعمل عبر Binder دون اتصال ADB مستمر. أعد التفعيل بعد إعادة تشغيل الهاتف أو إذا أوقف النظام الخدمة.", "The local service is ready. You can turn off Wi‑Fi or wireless debugging; features use Binder without a persistent ADB connection. Start it again after a reboot or if Android stops the service."))
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(14.dp),
@@ -309,7 +309,7 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
                                 Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                     Text(tr("ميزات ADB المتاحة", "Available ADB features"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                     Text(
-                                        tr("الأوامر القصيرة لـSIM والوضع المتقدم تعمل كما هي، وتتوفر أيضاً جلسات ADB مستمرة للميزات التي تحتاج خدمة تعمل في الخلفية مثل بث الشبكة.", "Short commands for SIM and Advanced mode work as before. Persistent ADB sessions are also available for features that need a background service, such as network broadcast."),
+                                        tr("SIM والبروكسي المتقدم واللغة والمنطقة الزمنية وبث الشبكة تستخدم الخدمة المحلية المشتركة. إيقاف بث الشبكة لا يوقف بقية الميزات. الميزات التي تحتاج روت أو إنترنت تبقى بحاجة لهما.", "SIM, Advanced proxy, language, timezone and network broadcast use the shared local service. Stopping network broadcast does not stop other features. Features requiring root or internet still require them."),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -458,5 +458,5 @@ internal fun adbStateLabel(state: WirelessDebuggingManager.DebuggingState): Stri
     WirelessDebuggingManager.DebuggingState.WIRELESS_DISABLED -> tr("التصحيح اللاسلكي غير مفعّل", "Wireless debugging is disabled")
     WirelessDebuggingManager.DebuggingState.NOT_PAIRED -> tr("غير مقترن", "Not paired")
     WirelessDebuggingManager.DebuggingState.PAIRED_NOT_CONNECTED -> tr("مقترن لكن الاتصال غير نشط", "Paired but not connected")
-    WirelessDebuggingManager.DebuggingState.READY -> tr("متصل وجاهز", "Connected and ready")
+    WirelessDebuggingManager.DebuggingState.READY -> tr("الخدمة المحلية شغّالة وجاهزة", "Local service running and ready")
 }
