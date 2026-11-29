@@ -52,7 +52,13 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
         }
         // Foreground deadline is handled immediately; native setup and teardown
         // are serialized away from Android's main thread.
-        startForegroundCompat(tr("جارٍ تجهيز نفق VPN", "Preparing the VPN tunnel"))
+        try {
+            startForegroundCompat(tr("جارٍ تجهيز نفق VPN", "Preparing the VPN tunnel"))
+        } catch (failure: Exception) {
+            recordError("تعذر بدء خدمة VPN: ${failure.javaClass.simpleName}")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         worker.execute {
             if (!destroyed && lifecycle.isCurrent(ticket)) startTunnel(intent, ticket)
         }
