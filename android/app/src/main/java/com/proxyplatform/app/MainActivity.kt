@@ -1445,8 +1445,11 @@ class MainActivity : ComponentActivity() {
         // Render encrypted local profiles before waiting on the network.
         val ticket = profileUpdates.next()
         suspend fun showProfiles(profiles: List<SavedProxy>) {
-            if (!profileUpdates.isCurrent(ticket) || running || starting || checkingEndpoint) return
+            if (!profileUpdates.isCurrent(ticket)) return
             savedProxies = profiles
+            // Reopening an already connected screen must still display its
+            // saved profiles. Never replace an in-flight user's chosen profile.
+            if ((running || starting || checkingEndpoint) && selectedSavedProxyId != null) return
             val selectedProfile = profiles.firstOrNull { it.selected } ?: profiles.firstOrNull()
             if (selectedProfile != null) {
                 selectedSavedProxyId = selectedProfile.id

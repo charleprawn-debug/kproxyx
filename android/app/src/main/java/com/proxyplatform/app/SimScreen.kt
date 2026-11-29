@@ -423,7 +423,7 @@ internal fun SimScreen(padding: PaddingValues, adbReady: Boolean, onGoToAdb: () 
                         scope.launch {
                             busy = true
                             val result = withContext(Dispatchers.IO) { controller.saveCarrierConfig(sim, country, carrierName) }
-                            message = if (result.isSuccess) tr("جارٍ التنفيذ…", "In progress…") else controller.consumeOperationMessage() ?: run {
+                            message = if (result.isSuccess) tr("نجح", "Succeeded") else withContext(Dispatchers.IO) { controller.consumeOperationMessage() } ?: run {
                                 val detail = result.exceptionOrNull()?.message ?: tr("تعذر تنفيذ العملية.", "Unable to complete the operation.")
                                 tr("فشل: $detail", "Failed: $detail")
                             }
@@ -457,7 +457,7 @@ internal fun SimScreen(padding: PaddingValues, adbReady: Boolean, onGoToAdb: () 
                             busy = true
                             val result = withContext(Dispatchers.IO) { controller.resetCarrierConfig(sim) }
                             if (result.isSuccess) clearSelections()
-                            message = if (result.isSuccess) tr("جارٍ التنفيذ…", "In progress…") else controller.consumeOperationMessage() ?: run {
+                            message = if (result.isSuccess) tr("نجح", "Succeeded") else withContext(Dispatchers.IO) { controller.consumeOperationMessage() } ?: run {
                                 val detail = result.exceptionOrNull()?.message ?: tr("تعذر تنفيذ العملية.", "Unable to complete the operation.")
                                 tr("فشل: $detail", "Failed: $detail")
                             }
