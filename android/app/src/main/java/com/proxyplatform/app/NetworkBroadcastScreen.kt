@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,16 +28,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @Composable
@@ -47,191 +45,212 @@ internal fun NetworkBroadcastScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var adbState by remember { mutableStateOf(WirelessDebuggingManager.checkState(context)) }
     var serverReady by remember { mutableStateOf(NetworkBroadcastController.isServerReady(context)) }
     var running by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var stopping by remember { mutableStateOf(false) }
+    var operationVersion by remember { mutableStateOf(0L) }
     var message by remember { mutableStateOf<String?>(null) }
-    val adbReady = adbState == WirelessDebuggingManager.DebuggingState.READY
-    val vpnReady = ProxyVpnService.isRunning(context)
+    var messageIsError by remember { mutableStateOf(false) }
+    var clients by remember { mutableStateOf<Int?>(null) }
+    var traffic by remember { mutableStateOf<Long?>(null) }
+    var vpnReady by remember { mutableStateOf(ProxyVpnService.isRunning(context)) }
+
+    fun applyStatus(raw: String) {
+        val parsed = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        when (parsed.optString("state")) {
+            "ACTIVE" -> running = true
+            "READY", "IDLE", "ERROR" -> running = false
+        }
+        clients = if (parsed.has("clientCount")) parsed.optInt("clientCount") else null
+        traffic = if (parsed.has("bytesUp") && parsed.has("bytesDown"))
+            parsed.optLong("bytesUp") + parsed.optLong("bytesDown") else null
+    }
 
     LaunchedEffect(Unit) {
-        var checkedOnce = false
         while (true) {
-            adbState = WirelessDebuggingManager.checkState(context)
             serverReady = NetworkBroadcastController.isServerReady(context)
-            if (!busy && (!checkedOnce || running || serverReady)) {
-                checkedOnce = true
-                val liveResult = withContext(Dispatchers.IO) { NetworkBroadcastController.status(context) }
-                liveResult.onSuccess { raw ->
-                    val parsed = runCatching { JSONObject(raw) }.getOrNull()
-                    val state = parsed?.optString("state").orEmpty()
-                    if (state == "ACTIVE") running = true
-                    else if (state == "READY" || state == "IDLE" || state == "ERROR") running = false
-                    if (state == "ERROR") message = BroadcastUiMessages.operationResult(state, false)
+            vpnReady = ProxyVpnService.isRunning(context)
+            if (!busy) {
+                val ticket = operationVersion
+                val result = NetworkBroadcastController.status(context)
+                // A status read begun BEFORE Stop must not overwrite its
+                // confirmed outcome or display a transient teardown error.
+                if (!busy && ticket == operationVersion) {
+                    result.onSuccess { raw ->
+                        applyStatus(raw)
+                        if (runCatching { JSONObject(raw).optString("state") }.getOrNull() == "ERROR") {
+                            message = BroadcastUiMessages.operationResult("ERROR", false)
+                            messageIsError = true
+                        }
+                    }
                 }
             }
             delay(2_500)
         }
     }
 
-    fun showFailure() {
-        // Do not display exception messages, stack traces, remote JSON detail,
-        // paths, commands, or connection data on the customer-facing screen.
-        message = BroadcastUiMessages.failure(
-            NetworkBroadcastController.isServerReady(context),
-            WirelessDebuggingManager.checkState(context) == WirelessDebuggingManager.DebuggingState.READY,
-        )
-    }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(padding),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
             PageHeading(
-                eyebrow = "Kun cloak",
-                title = tr("بث شبكة", "Network broadcast"),
-                subtitle = tr("اضغط Start لتشغيل نقطة الاتصال. يُستخدم ADB لإقلاع الخدمة فقط، ثم تعمل بشكل مستقل.", "Press Start to turn on the hotspot. ADB is only used to start the service; it then runs independently."),
+                eyebrow = tr("الاتصال والمشاركة", "CONNECTION & SHARING"),
+                title = tr("بث الشبكة", "Network broadcast"),
+                subtitle = tr("شارك اتصالك مع أجهزتك من مكان واحد.", "Share your connection with your devices in one place."),
             )
         }
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(30.dp),
+                shape = RoundedCornerShape(28.dp),
                 colors = CardDefaults.cardColors(containerColor = KunPalette.PrimaryDeep),
             ) {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .background(Brush.linearGradient(listOf(KunPalette.PrimaryDeep, KunPalette.Primary, KunPalette.Cyan)))
-                        .padding(vertical = 28.dp, horizontal = 22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                    Box(
-                        Modifier.size(152.dp).clip(CircleShape)
-                            .background(if (running) Color(0xFF2F8CFF) else Color.White.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        androidx.compose.material3.Icon(
-                            painter = painterResource(R.drawable.ic_nav_broadcast),
-                            contentDescription = tr("بث شبكة", "Network broadcast"),
-                            modifier = Modifier.size(86.dp),
-                            tint = Color.White,
-                        )
-                    }
-                    Text(
-                        if (running) tr("البث نشط", "Broadcast active") else tr("البث متوقف", "Broadcast stopped"),
-                        color = Color.White,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.ExtraBold,
-                    )
-                    Text(
-                        if (running) tr("نقطة الاتصال مربوطة بالبروكسي", "The hotspot is connected to the proxy") else tr("جهّز الاتصال ثم اضغط Start", "Set up the connection, then press Start"),
-                        color = Color.White.copy(alpha = 0.86f),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-        }
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            ) {
-                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
-                    Text(tr("جاهزية البث", "Broadcast readiness"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
-                    StatusRow("Wireless ADB", adbReady, broadcastAdbStateLabel(adbState))
-                    StatusRow(tr("خدمة البث", "Broadcast service"), serverReady, if (serverReady) tr("جاهزة", "Ready") else tr("غير مشغّلة", "Not running"))
-                    StatusRow(tr("اتصال VPN", "VPN connection"), vpnReady, if (vpnReady) tr("نشط", "Active") else tr("اختياري", "Optional"))
-                    if (!adbReady && !serverReady) {
-                        BroadcastInfoNote(tr("فعّل Wireless ADB وأكمل الاقتران من صفحة ADB. لا تحتاج صفحة البث إلى تثبيت Shizuku.", "Enable Wireless ADB and complete pairing on the ADB page. Network broadcast does not require Shizuku."), warning = true)
-                        KUNSecondaryButton(tr("فتح صفحة ADB", "Open ADB page"), onGoToAdb, Modifier.fillMaxWidth())
-                    } else if (!adbReady) {
-                        BroadcastInfoNote(tr("خادم البث يعمل بشكل مستقل. انقطاع Wireless ADB بعد الإقلاع لا يتطلب إعادة الاقتران.", "The broadcast server runs independently. If Wireless ADB disconnects after startup, pairing again is not required."), warning = false)
-                    }
-                }
-            }
-        }
-        item {
-            BroadcastCompatibilityPanel(
-                serverReady = serverReady,
-                running = running,
-                operationBusy = busy,
-                onBusyChanged = { busy = it },
-            )
-        }
-        item {
-            KUNPrimaryButton(
-                text = if (running) tr("إيقاف البث", "Stop broadcast") else "Start",
-                onClick = {
-                    val stopping = running
-                    busy = true
-                    message = null
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            if (stopping) NetworkBroadcastController.stop(context) else NetworkBroadcastController.start(context)
+                Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Box(Modifier.size(62.dp).clip(RoundedCornerShape(20.dp))
+                            .background(Color.White.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                            Icon(painterResource(R.drawable.ic_nav_broadcast), null,
+                                Modifier.size(34.dp), tint = Color.White)
                         }
-                        result.fold(
-                            onSuccess = { raw ->
-                                val state = runCatching { JSONObject(raw).optString("state") }.getOrDefault("")
-                                if (state == "ACTIVE") running = true
-                                else if (state == "READY" || state == "IDLE" || state == "ERROR") {
-                                    running = false
-                                }
-                                message = BroadcastUiMessages.operationResult(state, stopping)
-                            },
-                            onFailure = { showFailure() },
-                        )
-                        busy = false
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(tr("نقطة الاتصال", "Wi-Fi hotspot"), color = Color.White.copy(alpha = 0.7f),
+                                style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                when {
+                                    busy && stopping -> tr("جارٍ الإيقاف…", "Stopping…")
+                                    busy -> tr("جارٍ التشغيل…", "Starting…")
+                                    running -> tr("البث نشط", "Broadcast active")
+                                    else -> tr("جاهز للمشاركة", "Ready to share")
+                                },
+                                color = Color.White, style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
-                },
-                enabled = adbReady || serverReady || running,
-                loading = busy,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            )
+                    Text(
+                        when {
+                            busy && stopping -> tr("ننتظر تأكيد إيقاف نقطة الاتصال.", "Waiting for the hotspot to finish stopping.")
+                            running -> tr("يمكن لأجهزتك الاتصال بنقطة الوصول الخاصة بالهاتف.", "Your devices can connect to this phone's hotspot.")
+                            serverReady -> tr("اضغط تشغيل لبدء مشاركة الاتصال.", "Tap Start to begin sharing your connection.")
+                            else -> tr("أكمل إعداد ADB أولاً، ثم ابدأ البث.", "Complete ADB setup first, then start sharing.")
+                        },
+                        color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium,
+                    )
+                    KUNPrimaryButton(
+                        text = when {
+                            busy && stopping -> tr("جارٍ إيقاف البث", "Stopping broadcast")
+                            busy -> tr("جارٍ تجهيز البث", "Preparing broadcast")
+                            running -> tr("إيقاف البث", "Stop broadcast")
+                            else -> tr("تشغيل البث", "Start broadcast")
+                        },
+                        onClick = {
+                            stopping = running
+                            val stopRequested = stopping
+                            operationVersion++
+                            busy = true
+                            message = null
+                            scope.launch {
+                                try {
+                                    val result = if (stopRequested) NetworkBroadcastController.stop(context)
+                                        else NetworkBroadcastController.start(context)
+                                    result.fold(
+                                        onSuccess = { raw ->
+                                            applyStatus(raw)
+                                            val state = runCatching { JSONObject(raw).optString("state") }.getOrDefault("")
+                                            messageIsError = if (stopRequested) state !in setOf("IDLE", "READY")
+                                                else state !in setOf("ACTIVE", "STARTING")
+                                            message = BroadcastUiMessages.operationResult(state, stopRequested)
+                                        },
+                                        onFailure = {
+                                            messageIsError = true
+                                            message = if (stopRequested)
+                                                BroadcastUiMessages.operationResult("ERROR", true)
+                                            else BroadcastUiMessages.failure(
+                                                NetworkBroadcastController.isServerReady(context), serverReady,
+                                            )
+                                        },
+                                    )
+                                } finally {
+                                    busy = false
+                                    stopping = false
+                                }
+                            }
+                        },
+                        enabled = serverReady || running,
+                        loading = busy,
+                    )
+                }
+            }
         }
         message?.let { text ->
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-                    Text(text, modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSecondaryContainer)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor =
+                        if (messageIsError) KunPalette.ErrorSoft else KunPalette.SuccessSoft),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Text(text, Modifier.fillMaxWidth().padding(16.dp),
+                        color = if (messageIsError) KunPalette.Error else KunPalette.Success,
+                        style = MaterialTheme.typography.bodyMedium)
                 }
             }
+        }
+        if (running) item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                BroadcastMetric(tr("الأجهزة المتصلة", "Connected devices"),
+                    clients?.toString() ?: "—", Modifier.weight(1f))
+                BroadcastMetric(tr("البيانات المنقولة", "Data transferred"),
+                    traffic?.let { android.text.format.Formatter.formatShortFileSize(context, it) } ?: "—",
+                    Modifier.weight(1f))
+            }
+        }
+        item {
+            KUNCard {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(tr("حالة الاتصال", "Connection status"), style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold)
+                    ConnectionDetailRow(tr("خدمة ADB", "ADB service"),
+                        if (serverReady) tr("جاهزة", "Ready") else tr("تحتاج إعداد", "Setup needed"), serverReady)
+                    ConnectionDetailRow(tr("اتصال VPN", "VPN connection"),
+                        if (vpnReady) tr("نشط", "Active") else tr("اختياري", "Optional"), vpnReady)
+                    if (!serverReady) KUNSecondaryButton(
+                        tr("إعداد اتصال ADB", "Set up ADB"), onGoToAdb, enabled = !busy,
+                    )
+                }
+            }
+        }
+        item {
+            Text(
+                tr("إيقاف البث لا يوقف خدمة ADB أو بقية ميزات التطبيق. يتم استخدام اسم نقطة الاتصال وكلمة المرور المحفوظين في إعدادات هاتفك.",
+                    "Stopping broadcast leaves ADB and the other app features running. Your phone's saved hotspot name and password are used."),
+                Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
 
 @Composable
-private fun StatusRow(label: String, ready: Boolean, value: String) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.size(10.dp).background(if (ready) KunPalette.Success else KunPalette.Warning, CircleShape))
-        Text(label, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-        Text(value, color = if (ready) KunPalette.Success else KunPalette.Warning, style = MaterialTheme.typography.labelLarge)
+private fun BroadcastMetric(label: String, value: String, modifier: Modifier) {
+    KUNCard(modifier) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = KunPalette.Muted)
+            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        }
     }
 }
 
-private fun broadcastAdbStateLabel(state: WirelessDebuggingManager.DebuggingState): String = when (state) {
-    WirelessDebuggingManager.DebuggingState.READY -> tr("جاهز", "Ready")
-    WirelessDebuggingManager.DebuggingState.PAIRED_NOT_CONNECTED -> tr("مقترن لكن غير متصل", "Paired but not connected")
-    WirelessDebuggingManager.DebuggingState.NOT_PAIRED -> tr("غير مقترن", "Not paired")
-    WirelessDebuggingManager.DebuggingState.WIRELESS_DISABLED -> tr("غير مفعّل", "Disabled")
-    WirelessDebuggingManager.DebuggingState.DEVELOPER_DISABLED -> tr("خيارات المطوّر غير مفعّلة", "Developer options are disabled")
-    WirelessDebuggingManager.DebuggingState.USB_DISABLED -> tr("تصحيح USB غير مفعّل", "USB debugging is disabled")
-    WirelessDebuggingManager.DebuggingState.UNSUPPORTED_ANDROID_VERSION -> tr("يتطلب Android 11+", "Requires Android 11+")
-}
-
 @Composable
-private fun BroadcastInfoNote(text: String, warning: Boolean) {
-    Text(
-        text = text,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (warning) KunPalette.WarningSoft else KunPalette.SurfaceSoft)
-            .padding(13.dp),
-        color = if (warning) KunPalette.Warning else MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodySmall,
-    )
+internal fun ConnectionDetailRow(label: String, value: String, ready: Boolean) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.size(8.dp).background(if (ready) KunPalette.Success else KunPalette.Muted, CircleShape))
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(value, style = MaterialTheme.typography.labelLarge,
+            color = if (ready) KunPalette.Success else KunPalette.Muted, fontWeight = FontWeight.SemiBold)
+    }
 }

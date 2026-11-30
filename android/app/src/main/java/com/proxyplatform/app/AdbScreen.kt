@@ -42,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -133,10 +132,14 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
             .onFailure { message = tr("تعذر فتح إعدادات المطوّر: ${it.message ?: it.javaClass.simpleName}", "Unable to open developer settings: ${it.message ?: it.javaClass.simpleName}") }
     }
 
+    fun openUsbSettings() {
+        runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+            .onFailure { message = tr("افتح خيارات المطوّر من إعدادات الهاتف.", "Open Developer options in phone settings.") }
+    }
+
     val state = vm.wirelessState
     val ready = state == WirelessDebuggingManager.DebuggingState.READY
     val stateTitle = adbStateLabel(state)
-    val stateColor = if (ready) KunPalette.Success else KunPalette.Warning
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(padding),
@@ -150,55 +153,38 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
             }
         }
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(28.dp),
-                colors = CardDefaults.cardColors(containerColor = KunPalette.PrimaryDeep),
-            ) {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .background(Brush.linearGradient(listOf(KunPalette.PrimaryDeep, KunPalette.Primary, KunPalette.Cyan)))
-                        .padding(22.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(
-                            Modifier.size(54.dp).clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center,
-                        ) { Text("ADB", color = Color.White, fontWeight = FontWeight.Black, style = MaterialTheme.typography.titleMedium) }
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(tr("إعداد الاتصال", "Connection setup"), color = Color.White.copy(alpha = 0.82f), style = MaterialTheme.typography.labelLarge)
-                            Text("Wireless ADB", color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
-                        }
-                    }
-                    Text(
-                        tr("إعداد اتصال ADB اللاسلكي للأدوات التي تحتاجه.", "Set up a wireless ADB connection for tools that require it."),
-                        color = Color.White.copy(alpha = 0.92f),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
+            PageHeading(
+                eyebrow = tr("إعداد الجهاز", "DEVICE SETUP"),
+                title = tr("اتصال ADB", "ADB connection"),
+                subtitle = tr("إعداد بسيط لتفعيل أدوات التطبيق. بدون كابل USB.",
+                    "A simple setup to enable the app's tools. No USB cable needed."),
+            )
         }
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                shape = RoundedCornerShape(26.dp),
+                colors = CardDefaults.cardColors(containerColor = KunPalette.PrimaryDeep),
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(17.dp),
+                    Modifier.fillMaxWidth().padding(20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(Modifier.size(12.dp).background(stateColor, CircleShape))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(tr("حالة الاتصال", "Connection status"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(stateTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = stateColor)
+                    Box(Modifier.size(52.dp).clip(RoundedCornerShape(17.dp))
+                        .background(Color.White.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                        Text("ADB", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(tr("حالة الخدمة", "Service status"), style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.7f))
+                        Text(stateTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                        if (ready) Text(tr("جاهزة لميزات التطبيق", "Ready for the app's tools"),
+                            style = MaterialTheme.typography.bodySmall, color = Color(0xFF8EE1C2))
                     }
                     TextButton(onClick = ::refreshState, enabled = !busy) {
-                        if (busy) CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp)
-                        else Text(tr("تحديث", "Refresh"))
+                        if (busy) CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = Color.White)
+                        else Text(tr("تحديث", "Refresh"), color = Color.White)
                     }
                 }
             }
@@ -211,25 +197,10 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
                 border = androidx.compose.foundation.BorderStroke(1.dp, KunPalette.Border),
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text(if (ready) tr("الاتصال جاهز", "Connection ready") else tr("خطوات الإعداد", "Setup steps"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
-                    if (state != WirelessDebuggingManager.DebuggingState.UNSUPPORTED_ANDROID_VERSION &&
-                        state != WirelessDebuggingManager.DebuggingState.DEVELOPER_DISABLED) {
-                        AdbInfoNote(
-                            if (usbEnabled)
-                                tr("تصحيح USB مفعّل. اتركه مفعّلًا لاستقرار الخدمة على الأجهزة التي توقف عمليات shell عند تعطيله. لا تحتاج إلى كابل.",
-                                    "USB debugging is enabled. Keep it enabled on devices that stop shell processes when it is disabled. No cable is needed.")
-                            else
-                                tr("فعّل تصحيح USB من خيارات المطوّر قبل الاتصال. بعض الشركات توقف الخدمة عند إطفائه؛ التطبيق لا يفعّله نيابةً عنك.",
-                                    "Enable USB debugging in Developer options before connecting. Some manufacturers stop the service when it is disabled; the app cannot enable it for you."),
-                            warning = !usbEnabled,
-                        )
-                        if (!usbEnabled) KUNSecondaryButton(
-                            tr("فتح خيارات المطوّر", "Open Developer options"),
-                            onClick = {
-                                runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
-                                    .onFailure { message = tr("افتح خيارات المطوّر من إعدادات الهاتف.", "Open Developer options in phone settings.") }
-                            },
-                        )
+                    Text(if (ready) tr("كل شيء جاهز", "You're all set") else tr("إعداد الاتصال", "Connection setup"),
+                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    if (!ready && state != WirelessDebuggingManager.DebuggingState.UNSUPPORTED_ANDROID_VERSION) {
+                        AdbSetupProgress(state)
                     }
                     when (state) {
                         WirelessDebuggingManager.DebuggingState.UNSUPPORTED_ANDROID_VERSION -> {
@@ -240,16 +211,17 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
                             KUNSecondaryButton(tr("فتح إعدادات الهاتف", "Open phone settings"), ::openDeveloperSettings)
                         }
                         WirelessDebuggingManager.DebuggingState.USB_DISABLED -> {
-                            AdbStep("1", tr("فعّل تصحيح USB", "Enable USB debugging"),
+                            AdbStep("2", tr("فعّل تصحيح USB", "Enable USB debugging"),
                                 tr("في خيارات المطوّر فعّل USB debugging وأكّد رسالة Android، ثم ارجع إلى هنا. بعدها فعّل التصحيح اللاسلكي وأكمل الاقتران.",
                                     "In Developer options enable USB debugging and confirm Android's prompt, then return here. Next, enable Wireless debugging and complete pairing."))
+                            KUNPrimaryButton(tr("فتح خيارات المطوّر", "Open Developer options"), ::openUsbSettings)
                         }
                         WirelessDebuggingManager.DebuggingState.WIRELESS_DISABLED -> {
-                            AdbStep("1", tr("فعّل التصحيح اللاسلكي", "Enable wireless debugging"), tr("فعّل Wireless debugging واتصل بـWi‑Fi لبدء الخدمة فقط. بعد ظهور جاهز لا تحتاج الخدمة إلى الواي فاي.", "Enable Wireless debugging and connect to Wi‑Fi only to start the service. Once ready, the service does not need Wi‑Fi."))
+                            AdbStep("3", tr("فعّل التصحيح اللاسلكي", "Enable wireless debugging"), tr("فعّل Wireless debugging واتصل بـWi‑Fi لبدء الخدمة فقط. بعد ظهور جاهز لا تحتاج الخدمة إلى الواي فاي.", "Enable Wireless debugging and connect to Wi‑Fi only to start the service. Once ready, the service does not need Wi‑Fi."))
                             KUNSecondaryButton(tr("فتح إعدادات التصحيح اللاسلكي", "Open wireless debugging settings"), ::openDeveloperSettings)
                         }
                         WirelessDebuggingManager.DebuggingState.NOT_PAIRED -> {
-                            AdbStep("1", tr("افتح شاشة الاقتران", "Open the pairing screen"), tr("من Wireless debugging اختر Pair device with pairing code.", "In Wireless debugging, select Pair device with pairing code."))
+                            AdbStep("4", tr("اربط الهاتف بالتطبيق", "Pair the phone with the app"), tr("من Wireless debugging اختر Pair device with pairing code، ثم أدخل الرمز هنا.", "In Wireless debugging select Pair device with pairing code, then enter it here."))
                             KUNSecondaryButton(tr("فتح إعدادات التصحيح اللاسلكي", "Open wireless debugging settings"), ::openDeveloperSettings)
                             KUNSecondaryButton(tr("إظهار إشعار إدخال الرمز", "Show pairing code notification"), ::showPairingNotification)
                             OutlinedTextField(
@@ -289,7 +261,7 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
                             )
                         }
                         WirelessDebuggingManager.DebuggingState.PAIRED_NOT_CONNECTED -> {
-                            AdbStep("1", tr("الاقتران محفوظ", "Pairing saved"), tr("الخدمة المحلية متوقفة. فعّل Wi‑Fi والتصحيح اللاسلكي لبدئها مجددًا؛ لا تحتاج رمزًا جديدًا ما دام الاقتران محفوظًا.", "The local service is stopped. Enable Wi‑Fi and wireless debugging to start it again. No new code is needed while pairing is saved."))
+                            AdbStep("4", tr("الاقتران محفوظ", "Pairing saved"), tr("الخدمة المحلية متوقفة. فعّل Wi‑Fi والتصحيح اللاسلكي لبدئها مجددًا؛ لا تحتاج رمزًا جديدًا ما دام الاقتران محفوظًا.", "The local service is stopped. Enable Wi‑Fi and wireless debugging to start it again. No new code is needed while pairing is saved."))
                             KUNPrimaryButton(
                                 text = tr("إعادة الاتصال", "Reconnect"),
                                 onClick = {
@@ -340,20 +312,21 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
                             }
                         }
                         WirelessDebuggingManager.DebuggingState.READY -> {
-                            AdbInfoNote(tr("الخدمة المحلية جاهزة وتستخدم Binder بدل اتصال ADB مستمر. أبقِ تصحيح USB مفعّلًا للاستقرار؛ قد توقف بعض الأجهزة الخدمة عند تعطيل التصحيح. أعد التفعيل بعد إعادة تشغيل الهاتف أو إذا أوقف النظام الخدمة.", "The local service is ready and uses Binder instead of a persistent ADB connection. Keep USB debugging enabled for stability; some devices stop the service when debugging is disabled. Activate it again after rebooting or if Android stops it."))
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                color = KunPalette.SurfaceSoft,
-                            ) {
-                                Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Text(tr("ميزات ADB المتاحة", "Available ADB features"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                                    Text(
-                                        tr("SIM والبروكسي المتقدم واللغة والمنطقة الزمنية وبث الشبكة تستخدم الخدمة المحلية المشتركة. إيقاف بث الشبكة لا يوقف بقية الميزات. الميزات التي تحتاج روت أو إنترنت تبقى بحاجة لهما.", "SIM, Advanced proxy, language, timezone and network broadcast use the shared local service. Stopping network broadcast does not stop other features. Features requiring root or internet still require them."),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                            AdbInfoNote(tr("الخدمة تعمل. لا تحتاج لإعادة الاقتران ما دامت جاهزة.", "The service is running. No need to pair again while it is ready."))
+                            ConnectionDetailRow(tr("تصحيح USB", "USB debugging"),
+                                if (usbEnabled) tr("مفعّل", "Enabled") else tr("غير مفعّل", "Disabled"), usbEnabled)
+                            Text(tr("أبقِ تصحيح USB مفعّلًا لاستقرار الخدمة. أعد تفعيل الاتصال بعد إعادة تشغيل الهاتف.",
+                                "Keep USB debugging enabled for a stable service. Reactivate after restarting the phone."),
+                                style = MaterialTheme.typography.bodySmall, color = KunPalette.Muted)
+                            if (!usbEnabled) KUNSecondaryButton(
+                                tr("فتح خيارات المطوّر", "Open Developer options"), ::openUsbSettings,
+                            )
+                            ExpandableDetails(tr("ميزات الاتصال ومعلومات إضافية", "Features and additional information")) {
+                                Text(
+                                    tr("SIM والبروكسي المتقدم واللغة والمنطقة الزمنية وبث الشبكة تستخدم الخدمة المحلية المشتركة. إيقاف بث الشبكة لا يوقف بقية الميزات. الميزات التي تحتاج روت أو إنترنت تبقى بحاجة لهما.",
+                                        "SIM, Advanced proxy, language, timezone and broadcast share this local service. Stopping broadcast does not stop other tools. Features requiring root or internet still require them."),
+                                    style = MaterialTheme.typography.bodySmall, color = KunPalette.Muted,
+                                )
                             }
                         }
                     }
@@ -456,6 +429,36 @@ internal fun AdbRequiredPanel(
                 Text(tr("فعّل Wireless ADB أولًا", "Enable Wireless ADB first"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
                 Text(tr("أكمل الإعداد أو أعد الاتصال من صفحة ADB.", "Complete setup or reconnect from the ADB page."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 KUNPrimaryButton(tr("الانتقال إلى صفحة ADB", "Go to ADB page"), onGoToAdb)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdbSetupProgress(state: WirelessDebuggingManager.DebuggingState) {
+    val current = when (state) {
+        WirelessDebuggingManager.DebuggingState.DEVELOPER_DISABLED -> 0
+        WirelessDebuggingManager.DebuggingState.USB_DISABLED -> 1
+        WirelessDebuggingManager.DebuggingState.WIRELESS_DISABLED -> 2
+        else -> 3
+    }
+    val titles = listOf(tr("المطوّر", "Developer"), "USB", tr("لاسلكي", "Wireless"), tr("اقتران", "Pairing"))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        titles.forEachIndexed { index, title ->
+            val color = when {
+                index < current -> KunPalette.Success
+                index == current -> KunPalette.Primary
+                else -> KunPalette.Muted
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box(Modifier.size(30.dp).clip(CircleShape)
+                    .background(color.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
+                    Text(if (index < current) "✓" else "${index + 1}", color = color,
+                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                }
+                Text(title, style = MaterialTheme.typography.labelSmall, color = color,
+                    textAlign = TextAlign.Center)
             }
         }
     }
