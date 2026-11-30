@@ -1,5 +1,28 @@
 # Broadcast compatibility and USB debugging setup
 
+## Interface and stop follow-up (2.3.2)
+
+The user-facing compatibility panel and its install dialog were removed at the
+owner's request. The internal capability preflight and compatibility engine
+remain; this does not remove the hotspot, interface-selection or DNS fixes below.
+ADB now has a compact service card and four setup steps, with optional details
+collapsed. The broadcast page groups its action/status, live counters and
+connection information without exposing the compatibility controls.
+
+A normal Stop keeps the successfully stopped UserService bound rather than
+destroying/recreating it. If its reply is lost or reports an error, the app
+cleans up the failed broadcast daemon and polls actual Wi-Fi tethering state
+over the independent shared shell Binder before deciding what to display.
+Unknown/denied reports and a hotspot that remains tethered are not treated as
+success. Polls started before a user operation cannot overwrite its outcome.
+The shared ADB server and unrelated tethering are not stopped.
+
+`BroadcastStopCoordinatorTest` and `BroadcastDownstreamStatusTest` cover nine
+regressions, including lost replies followed by real release, persistent
+failure, malformed/denied output, unrelated USB/Ethernet and cancellation.
+These deterministic cases do not claim to reproduce a specific physical
+device's Binder failure.
+
 ## What changed
 
 Comparison reference: `carlelieser/shizzi` commit

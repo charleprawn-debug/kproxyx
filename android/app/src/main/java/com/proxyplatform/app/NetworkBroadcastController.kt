@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import org.json.JSONObject
 
@@ -50,7 +51,7 @@ internal object NetworkBroadcastController {
             val capabilities = tetherClient.checkCompatibility()
             appendLog(context, "COMPATIBILITY: $capabilities")
             check(capabilities.all { it.isPresent }) {
-                "Required tethering APIs missing; use the compatibility panel before starting"
+                "Required tethering APIs are unavailable on this device"
             }
             val vpnMode = if (ProxyVpnService.isRunning(context)) VpnMode.NEVER else VpnMode.AUTO
             val result = tetherClient.start(
@@ -90,19 +91,28 @@ internal object NetworkBroadcastController {
     }
 
     suspend fun stop(context: Context): Result<String> = execute {
-        runCatching {
-            appendLog(context, "STOP requested; calling TetherService over Binder")
-            val result = try {
-                if (server(context).isReady()) tetherClient.stop()
-                else JSONObject().put("state", "READY").put("detail", "Stopped").toString()
-            } finally {
-                // A failed RPC must not leave the daemon/hotspot orphaned.
-                tetherClient.unbindAndStopDaemon()
-                // The privileged server is shared with SIM, proxy, location,
-                // language and timezone. Stopping broadcast must not stop it.
-            }
-            appendResult(context, "STOP", result)
-            result
+        appendLog(context, "STOP requested; waiting for confirmed downstream release")
+        BroadcastStopCoordinator(
+            stopRemote = {
+                check(server(context).isReady()) { "Privileged server unavailable" }
+                val raw = tetherClient.stop()
+                appendResult(context, "STOP_RPC", raw)
+                // Keep a successfully stopped daemon bound. Terminating it
+                // on every Stop races status reads and needlessly respawns it.
+                JSONObject(raw).optString("state") in setOf("READY", "IDLE")
+            },
+            releaseFailedDaemon = tetherClient::unbindAndStopDaemon,
+            isDownstreamStopped = {
+                // Independent shell Binder, NOT TetherClient.status(), which
+                // could bind a new idle daemon while Android is still stopping.
+                val raw = server(context).execute("dumpsys tethering", 3_000L).getOrThrow()
+                broadcastDownstreamStopped(raw)
+            },
+            pause = { delay(250) },
+            onUncertain = { appendFailure(context, "STOP_REPLY_UNCERTAIN", it) },
+        ).stop().map {
+            JSONObject().put("state", "IDLE").put("detail", "Stopped").toString()
+                .also { appendResult(context, "STOP_CONFIRMED", it) }
         }.onFailure { appendFailure(context, "STOP", it) }
     }
 
