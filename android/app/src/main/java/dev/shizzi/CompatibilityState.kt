@@ -64,10 +64,14 @@ val CompatibilityState.reportedResults: List<CapabilityResult>
         else -> emptyList()
     }
 
-fun List<CapabilityResult>.isFixableByModuleInstall(): Boolean {
+fun List<CapabilityResult>.isFixableByModuleInstall(
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    supportedAbis: List<String> = Build.SUPPORTED_ABIS.toList(),
+): Boolean {
     val hasTestNetwork = isPresent(Capability.TEST_NETWORK)
     val needsPreference = !isPresent(Capability.PREFER_TEST_NETWORKS)
-    val isInstallableRelease = Build.VERSION.SDK_INT in TetheringApex.INSTALLABLE_SDK_INTS
+    val isInstallableRelease = sdkInt in TetheringApex.INSTALLABLE_SDK_INTS &&
+        "arm64-v8a" in supportedAbis
 
     return hasTestNetwork && needsPreference && isInstallableRelease
 }

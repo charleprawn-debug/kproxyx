@@ -156,6 +156,14 @@ internal fun NetworkBroadcastScreen(
             }
         }
         item {
+            BroadcastCompatibilityPanel(
+                serverReady = serverReady,
+                running = running,
+                operationBusy = busy,
+                onBusyChanged = { busy = it },
+            )
+        }
+        item {
             KUNPrimaryButton(
                 text = if (running) tr("إيقاف البث", "Stop broadcast") else "Start",
                 onClick = {
@@ -210,6 +218,7 @@ private fun broadcastAdbStateLabel(state: WirelessDebuggingManager.DebuggingStat
     WirelessDebuggingManager.DebuggingState.NOT_PAIRED -> tr("غير مقترن", "Not paired")
     WirelessDebuggingManager.DebuggingState.WIRELESS_DISABLED -> tr("غير مفعّل", "Disabled")
     WirelessDebuggingManager.DebuggingState.DEVELOPER_DISABLED -> tr("خيارات المطوّر غير مفعّلة", "Developer options are disabled")
+    WirelessDebuggingManager.DebuggingState.USB_DISABLED -> tr("تصحيح USB غير مفعّل", "USB debugging is disabled")
     WirelessDebuggingManager.DebuggingState.UNSUPPORTED_ANDROID_VERSION -> tr("يتطلب Android 11+", "Requires Android 11+")
 }
 

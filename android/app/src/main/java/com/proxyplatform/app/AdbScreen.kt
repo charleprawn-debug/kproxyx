@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -64,13 +68,25 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
     var message by remember { mutableStateOf<String?>(null) }
     var showPairingNotificationOnGrant by remember { mutableStateOf(false) }
     var resetBusy by remember { mutableStateOf(false) }
+    var usbEnabled by remember { mutableStateOf(WirelessDebuggingManager.isUsbDebuggingEnabled(context)) }
 
     fun refreshState() {
+        if (busy) return
         scope.launch {
             busy = true
             vm.updateWirelessState(withContext(Dispatchers.IO) { WirelessDebuggingManager.checkState(context) })
+            usbEnabled = WirelessDebuggingManager.isUsbDebuggingEnabled(context)
             busy = false
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshState()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -196,6 +212,25 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text(if (ready) tr("الاتصال جاهز", "Connection ready") else tr("خطوات الإعداد", "Setup steps"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+                    if (state != WirelessDebuggingManager.DebuggingState.UNSUPPORTED_ANDROID_VERSION &&
+                        state != WirelessDebuggingManager.DebuggingState.DEVELOPER_DISABLED) {
+                        AdbInfoNote(
+                            if (usbEnabled)
+                                tr("تصحيح USB مفعّل. اتركه مفعّلًا لاستقرار الخدمة على الأجهزة التي توقف عمليات shell عند تعطيله. لا تحتاج إلى كابل.",
+                                    "USB debugging is enabled. Keep it enabled on devices that stop shell processes when it is disabled. No cable is needed.")
+                            else
+                                tr("فعّل تصحيح USB من خيارات المطوّر قبل الاتصال. بعض الشركات توقف الخدمة عند إطفائه؛ التطبيق لا يفعّله نيابةً عنك.",
+                                    "Enable USB debugging in Developer options before connecting. Some manufacturers stop the service when it is disabled; the app cannot enable it for you."),
+                            warning = !usbEnabled,
+                        )
+                        if (!usbEnabled) KUNSecondaryButton(
+                            tr("فتح خيارات المطوّر", "Open Developer options"),
+                            onClick = {
+                                runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                                    .onFailure { message = tr("افتح خيارات المطوّر من إعدادات الهاتف.", "Open Developer options in phone settings.") }
+                            },
+                        )
+                    }
                     when (state) {
                         WirelessDebuggingManager.DebuggingState.UNSUPPORTED_ANDROID_VERSION -> {
                             AdbInfoNote(tr("يتطلب Wireless ADB نظام Android 11 أو أحدث. يمكنك استخدام وضع VPN بدلًا منه.", "Wireless ADB requires Android 11 or later. You can use VPN mode instead."), warning = true)
@@ -203,6 +238,11 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
                         WirelessDebuggingManager.DebuggingState.DEVELOPER_DISABLED -> {
                             AdbStep("1", tr("فعّل خيارات المطوّر", "Enable Developer options"), tr("من الإعدادات > حول الهاتف، اضغط رقم الإصدار عدة مرات حتى تظهر رسالة تفعيل خيارات المطوّر.", "In Settings > About phone, tap Build number several times until Developer options are enabled."))
                             KUNSecondaryButton(tr("فتح إعدادات الهاتف", "Open phone settings"), ::openDeveloperSettings)
+                        }
+                        WirelessDebuggingManager.DebuggingState.USB_DISABLED -> {
+                            AdbStep("1", tr("فعّل تصحيح USB", "Enable USB debugging"),
+                                tr("في خيارات المطوّر فعّل USB debugging وأكّد رسالة Android، ثم ارجع إلى هنا. بعدها فعّل التصحيح اللاسلكي وأكمل الاقتران.",
+                                    "In Developer options enable USB debugging and confirm Android's prompt, then return here. Next, enable Wireless debugging and complete pairing."))
                         }
                         WirelessDebuggingManager.DebuggingState.WIRELESS_DISABLED -> {
                             AdbStep("1", tr("فعّل التصحيح اللاسلكي", "Enable wireless debugging"), tr("فعّل Wireless debugging واتصل بـWi‑Fi لبدء الخدمة فقط. بعد ظهور جاهز لا تحتاج الخدمة إلى الواي فاي.", "Enable Wireless debugging and connect to Wi‑Fi only to start the service. Once ready, the service does not need Wi‑Fi."))
@@ -300,7 +340,7 @@ internal fun AdbScreen(vm: AppViewModel, padding: PaddingValues, recoveryMode: B
                             }
                         }
                         WirelessDebuggingManager.DebuggingState.READY -> {
-                            AdbInfoNote(tr("الخدمة المحلية جاهزة. يمكنك إطفاء Wi‑Fi أو التصحيح اللاسلكي؛ أوامر الميزات تعمل عبر Binder دون اتصال ADB مستمر. أعد التفعيل بعد إعادة تشغيل الهاتف أو إذا أوقف النظام الخدمة.", "The local service is ready. You can turn off Wi‑Fi or wireless debugging; features use Binder without a persistent ADB connection. Start it again after a reboot or if Android stops the service."))
+                            AdbInfoNote(tr("الخدمة المحلية جاهزة وتستخدم Binder بدل اتصال ADB مستمر. أبقِ تصحيح USB مفعّلًا للاستقرار؛ قد توقف بعض الأجهزة الخدمة عند تعطيل التصحيح. أعد التفعيل بعد إعادة تشغيل الهاتف أو إذا أوقف النظام الخدمة.", "The local service is ready and uses Binder instead of a persistent ADB connection. Keep USB debugging enabled for stability; some devices stop the service when debugging is disabled. Activate it again after rebooting or if Android stops it."))
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(14.dp),
@@ -455,6 +495,7 @@ private fun AdbInfoNote(text: String, warning: Boolean = false) {
 internal fun adbStateLabel(state: WirelessDebuggingManager.DebuggingState): String = when (state) {
     WirelessDebuggingManager.DebuggingState.UNSUPPORTED_ANDROID_VERSION -> tr("يلزم Android 11 أو أحدث", "Android 11 or later required")
     WirelessDebuggingManager.DebuggingState.DEVELOPER_DISABLED -> tr("خيارات المطوّر غير مفعّلة", "Developer options are disabled")
+    WirelessDebuggingManager.DebuggingState.USB_DISABLED -> tr("تصحيح USB غير مفعّل", "USB debugging is disabled")
     WirelessDebuggingManager.DebuggingState.WIRELESS_DISABLED -> tr("التصحيح اللاسلكي غير مفعّل", "Wireless debugging is disabled")
     WirelessDebuggingManager.DebuggingState.NOT_PAIRED -> tr("غير مقترن", "Not paired")
     WirelessDebuggingManager.DebuggingState.PAIRED_NOT_CONNECTED -> tr("مقترن لكن الاتصال غير نشط", "Paired but not connected")

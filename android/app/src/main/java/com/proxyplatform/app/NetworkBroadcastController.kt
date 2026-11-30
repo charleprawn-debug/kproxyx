@@ -5,6 +5,7 @@ import com.proxyplatform.app.adb.AdbShizukuServerSession
 import dev.shizzi.TetherClient
 import dev.shizzi.UsbTethering
 import dev.shizzi.VpnMode
+import dev.shizzi.isFixableByModuleInstall
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,6 +47,11 @@ internal object NetworkBroadcastController {
             appendLog(context, "START requested; reusing embedded server or launching it through Wireless ADB")
             server(context).start().getOrThrow()
             appendLog(context, "Binder READY; binding TetherService through Shizuku UserService")
+            val capabilities = tetherClient.checkCompatibility()
+            appendLog(context, "COMPATIBILITY: $capabilities")
+            check(capabilities.all { it.isPresent }) {
+                "Required tethering APIs missing; use the compatibility panel before starting"
+            }
             val vpnMode = if (ProxyVpnService.isRunning(context)) VpnMode.NEVER else VpnMode.AUTO
             val result = tetherClient.start(
                 logging = true,
@@ -61,6 +67,27 @@ internal object NetworkBroadcastController {
     }
 
     fun isServerReady(context: Context): Boolean = server(context).isReady()
+
+    suspend fun checkCompatibility(context: Context): Result<List<dev.shizzi.CapabilityResult>> = execute {
+        runCatching {
+            check(isServerReady(context))
+            tetherClient.checkCompatibility().also { appendLog(context, "COMPATIBILITY: $it") }
+        }.onFailure { appendFailure(context, "COMPATIBILITY", it) }
+    }
+
+    suspend fun installTetheringModule(context: Context, path: String): Result<dev.shizzi.StagingOutcome> = execute {
+        runCatching {
+            check(isServerReady(context))
+            val state = JSONObject(tetherClient.status()).optString("state")
+            check(state != "ACTIVE" && state != "STARTING") { "Stop broadcast before staging a module" }
+            // Revalidate on the privileged connection; never stage on a
+            // compatible or unsupported device merely because UI is stale.
+            check(tetherClient.checkCompatibility().isFixableByModuleInstall()) {
+                "This device is not eligible for the compatibility module"
+            }
+            tetherClient.installTetheringApex(path).also { appendLog(context, "MODULE: ${it.rawOutput}") }
+        }.onFailure { appendFailure(context, "MODULE", it) }
+    }
 
     suspend fun stop(context: Context): Result<String> = execute {
         runCatching {
