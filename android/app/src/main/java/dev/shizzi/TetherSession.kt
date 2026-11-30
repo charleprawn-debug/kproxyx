@@ -176,17 +176,21 @@ class TetherSession(private val context: Context) {
         control.stopTethering(restart.toStop)
 
         val outcomes = try {
-            types.associateWith(control::startTethering)
+            types.associateWith { type ->
+                control.startTethering(type).also { result ->
+                    if (result.first) started.add(type)
+                }
+            }
         } finally {
             // Restore unrelated tethering even when our start fails. Never
             // claim ownership of USB/Bluetooth/Ethernet that the user started.
             restart.toRestore.forEach { type ->
-                val result = control.startTethering(type)
+                val result = runCatching { control.startTethering(type) }
+                    .getOrElse { false to "${it.cause?.message ?: it.message}" }
                 if (!result.first) SessionLog.warn("${type.label} could not be restored: ${result.second}")
             }
         }
         val (succeeded, failed) = outcomes.entries.partition { it.value.first }
-        succeeded.forEach { (type, _) -> started.add(type) }
 
         val failures = failed.map { (type, outcome) -> "${type.label} did not start (${outcome.second})" }
         check(succeeded.isNotEmpty()) { "restartDownstream: ${failures.joinToString("; ")}" }
