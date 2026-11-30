@@ -80,7 +80,7 @@ class TetherSession(private val context: Context) {
         val group = SessionResources(testNetworkApi, context.connectivityManager())
         resources = group
 
-        val name = group.acquire(tunAddresses(), TEST_NETWORK_DNS_SERVERS, AVAILABILITY_TIMEOUT_MS)
+        val name = group.acquire(tunAddresses(), sessionDns(), AVAILABILITY_TIMEOUT_MS)
         interfaceName = name
         SessionLog.info("tun up: $name (mtu $TUN_MTU, $TUN_ADDRESS, $TUN_ADDRESS_V6)")
 
@@ -115,6 +115,15 @@ class TetherSession(private val context: Context) {
             "followVpn: vpn mode always requires an active VPN, none is connected"
         }
         vpn.follow(group)
+    }
+
+    private fun sessionDns(): List<java.net.InetAddress> {
+        val vpnDns = if (vpnMode == VpnMode.NEVER) emptyList() else
+            vpn.dnsServers().getOrElse {
+                SessionLog.warn("could not read VPN DNS: ${it.message}")
+                emptyList()
+            }
+        return chooseSessionDns(vpnDns)
     }
 
     private fun startWatchdog(name: String) {
@@ -159,14 +168,29 @@ class TetherSession(private val context: Context) {
     private fun restartDownstream(): Boolean {
         val control = DownstreamControl(context)
         val types = usbDownstream.typesToStart()
-        val usbReading = downstream.findTetheredDownstream(listOf(TetheringType.USB))
-        control.stopTethering(typesToRestart(types, usbReading))
+        val observed = inspector.observe()
+        val active = if (observed.didTimeout) null else activeDownstreamTypes(observed.rawOutput)
+        if (active == null) SessionLog.warn("cannot identify active downstreams; leaving unowned downstreams alone")
+        val usbReading = readDownstream(observed, listOf(TetheringType.USB))
+        val restart = planDownstreamRestart(types, active.orEmpty(), usbReading)
+        control.stopTethering(restart.toStop)
 
-        val (succeeded, failed) = types
-            .associateWith(control::startTethering)
-            .entries
-            .partition { (_, outcome) -> outcome.first }
-        succeeded.forEach { (type, _) -> started.add(type) }
+        val outcomes = try {
+            types.associateWith { type ->
+                control.startTethering(type).also { result ->
+                    if (result.first) started.add(type)
+                }
+            }
+        } finally {
+            // Restore unrelated tethering even when our start fails. Never
+            // claim ownership of USB/Bluetooth/Ethernet that the user started.
+            restart.toRestore.forEach { type ->
+                val result = runCatching { control.startTethering(type) }
+                    .getOrElse { false to "${it.cause?.message ?: it.message}" }
+                if (!result.first) SessionLog.warn("${type.label} could not be restored: ${result.second}")
+            }
+        }
+        val (succeeded, failed) = outcomes.entries.partition { it.value.first }
 
         val failures = failed.map { (type, outcome) -> "${type.label} did not start (${outcome.second})" }
         check(succeeded.isNotEmpty()) { "restartDownstream: ${failures.joinToString("; ")}" }

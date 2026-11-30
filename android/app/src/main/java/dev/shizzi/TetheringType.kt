@@ -4,6 +4,9 @@ package dev.shizzi
 enum class TetheringType(val code: Int, val label: String) {
     WIFI(0, "hotspot"),
     USB(1, "usb tethering"),
+    BLUETOOTH(2, "bluetooth tethering"),
+    NCM(4, "ncm tethering"),
+    ETHERNET(5, "ethernet tethering"),
 }
 
 private val USB_INTERFACE_PATTERN = Regex("""^(rndis|ncm|usb)\d*$""")
@@ -28,3 +31,15 @@ fun tetheringTypeOf(interfaceName: String): TetheringType? = when {
  */
 fun typesToRestart(types: List<TetheringType>, usbReading: DownstreamReading): List<TetheringType> =
     types.filter { type -> type != TetheringType.USB || usbReading != DownstreamReading.None }
+
+data class DownstreamRestart(val toStop: List<TetheringType>, val toRestore: List<TetheringType>)
+
+/** Tethering selects its upstream when its FIRST downstream comes up. */
+fun planDownstreamRestart(
+    types: List<TetheringType>,
+    active: Set<TetheringType>,
+    usbReading: DownstreamReading,
+): DownstreamRestart {
+    val restore = (active - types.toSet()).sortedBy(TetheringType::ordinal)
+    return DownstreamRestart(typesToRestart(types, usbReading) + restore, restore)
+}

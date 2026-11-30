@@ -18,8 +18,8 @@ val DownstreamReading.problem: String?
 fun readDownstream(observation: UpstreamObservation, types: Collection<TetheringType>): DownstreamReading {
     if (observation.didTimeout) return DownstreamReading.Unknown
 
-    val tethered = tetheredInterfaces(observation.rawOutput)
-        .filter { name -> tetheringTypeOf(name) in types }
+    val tethered = typedTetheredInterfacesOrGuess(observation.rawOutput)
+        .filterValues { it in types }.keys.toList()
 
     return when {
         tethered.isEmpty() -> DownstreamReading.None
@@ -27,9 +27,9 @@ fun readDownstream(observation: UpstreamObservation, types: Collection<Tethering
     }
 }
 
-private val TETHERED_STATE_PATTERN = Regex("""^\s*(\w+)\s+-\s+TetheredState\s+-""")
+private val TETHERED_STATE_PATTERN = Regex("""^\s*(\S+)\s+-\s+TetheredState\s+-""")
 
-private fun tetheredInterfaces(output: String): List<String> =
+internal fun tetheredInterfaces(output: String): List<String> =
     output.lineSequence()
         .mapNotNull { line -> TETHERED_STATE_PATTERN.find(line)?.groupValues?.get(1) }
         .distinct()

@@ -38,6 +38,12 @@ class ConnectivityVpnLocator(
         }
     }
 
+    fun currentVpnDnsServers(): Result<List<java.net.InetAddress>> = runCatching {
+        val active = connectivityManager.activeNetwork ?: return@runCatching emptyList()
+        if (!isVpn(active)) return@runCatching emptyList()
+        connectivityManager.getLinkProperties(active)?.dnsServers.orEmpty()
+    }
+
     private fun isVpn(network: Network): Boolean =
         connectivityManager.getNetworkCapabilities(network)
             ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true

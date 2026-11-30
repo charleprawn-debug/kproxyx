@@ -19,6 +19,7 @@ object WirelessDebuggingManager {
     enum class DebuggingState {
         UNSUPPORTED_ANDROID_VERSION,
         DEVELOPER_DISABLED,
+        USB_DISABLED,
         WIRELESS_DISABLED,
         NOT_PAIRED,
         PAIRED_NOT_CONNECTED,
@@ -32,16 +33,15 @@ object WirelessDebuggingManager {
         // Wi-Fi and adb_wifi_enabled are startup prerequisites, not liveness
         // signals. A detached shell service survives their disappearance.
         if (AdbShizukuServerSession.get(context).isReady()) return DebuggingState.READY
-        if (!areDeveloperOptionsEnabled(context)) return DebuggingState.DEVELOPER_DISABLED
-        if (!isWirelessDebuggingEnabled(context)) {
-            return DebuggingState.WIRELESS_DISABLED
-        }
         return runCatching {
-            val adb = EmbeddedAdbManager.get(context)
-            when {
-                adb.wasPaired() -> DebuggingState.PAIRED_NOT_CONNECTED
-                else -> DebuggingState.NOT_PAIRED
-            }
+            val developer = areDeveloperOptionsEnabled(context)
+            val usb = isUsbDebuggingEnabled(context)
+            val wireless = isWirelessDebuggingEnabled(context)
+            AdbSetupPolicy.state(
+                supported = true, serviceReady = false, developerEnabled = developer,
+                usbEnabled = usb, wirelessEnabled = wireless,
+                paired = developer && usb && wireless && EmbeddedAdbManager.get(context).wasPaired(),
+            )
         }.onFailure {
             // ADB is optional. A broken provider, stale Keystore entry, or a
             // device-side pairing reset must never crash the Compose screen.
@@ -64,9 +64,24 @@ object WirelessDebuggingManager {
             Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) != 0
         }.getOrDefault(false)
 
+    fun isUsbDebuggingEnabled(context: Context): Boolean = runCatching {
+        Settings.Global.getInt(context.contentResolver, Settings.Global.ADB_ENABLED, 0) != 0
+    }.getOrDefault(false)
+
+    private fun requireStartupSettings(context: Context) {
+        // Only guard activation. A working detached service must not be
+        // reported dead simply because a bootstrap setting was switched off.
+        if (AdbShizukuServerSession.get(context).isReady()) return
+        check(isUsbDebuggingEnabled(context)) {
+            tr("فعّل تصحيح USB من خيارات المطوّر ثم أعد المحاولة. لا تحتاج كابل USB.",
+                "Enable USB debugging in Developer options, then try again. No USB cable is needed.")
+        }
+    }
+
     fun pair(context: Context, pairingCode: String): Result<Unit> {
         AdvancedOperationLog.info(context, "بدء اقتران Wireless ADB؛ رمز الاقتران مستثنى من السجل.")
         val result = runCatching {
+            requireStartupSettings(context)
             EmbeddedAdbManager.get(context).pair(
                 EmbeddedAdbManager.DEFAULT_TIMEOUT_MS,
                 pairingCode
@@ -89,6 +104,7 @@ object WirelessDebuggingManager {
     fun connect(context: Context, ignoredPort: Int): Boolean {
         AdvancedOperationLog.info(context, "بدء إعادة اتصال Wireless ADB عبر mDNS/TLS.")
         val result = runCatching {
+            requireStartupSettings(context)
             if (!AdbShizukuServerSession.get(context).isReady()) {
                 EmbeddedAdbManager.get(context).connect(EmbeddedAdbManager.DEFAULT_TIMEOUT_MS).getOrThrow()
                 startLocalService(context)
@@ -108,6 +124,7 @@ object WirelessDebuggingManager {
         return PrivilegedCommandDispatcher(
             isReady = server::isReady,
             activate = {
+                requireStartupSettings(context)
                 val adb = EmbeddedAdbManager.get(context)
                 if (!adb.isConnected()) adb.connect(EmbeddedAdbManager.DEFAULT_TIMEOUT_MS).getOrThrow()
                 startLocalService(context)
