@@ -27,7 +27,9 @@ four reported phones: their Android/module versions and failure logs were not su
   module cannot be downgraded; Android 13+, 32-bit-only devices and missing
   test-network support are excluded. Android still validates the module/signature.
 - The privileged installer verifies the pinned size and SHA-256, and requires
-  both exit code zero and an explicit `Success` line from `pm`. Error output
+  both exit code zero and an explicit `Success` or
+  `Success. Reboot device to apply staged session` line from `pm` (the Android
+  11/12 PackageManagerShellCommand staged-session result). Error output
   containing the word "success" is not a staged update.
 - Helper status includes a stable startup phase/error code. Network creation,
   native datapath, VPN, selection, hotspot and route verification now get distinct

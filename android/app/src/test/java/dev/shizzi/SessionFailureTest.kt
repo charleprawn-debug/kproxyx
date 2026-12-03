@@ -14,6 +14,11 @@ class SessionFailureTest {
     @Test fun `pm must exit successfully and explicitly confirm staging`() {
         assertTrue(isSuccessfulApexStage(0, "Success\n"))
         assertTrue(isSuccessfulApexStage(0, "Note: staged install\n  Success \n"))
+        // PackageManagerShellCommand on Android 11 and 12 uses this exact
+        // message after waiting for a staged APEX session to become ready.
+        assertTrue(isSuccessfulApexStage(0, "Success. Reboot device to apply staged session\n"))
+        assertFalse(isSuccessfulApexStage(1, "Success. Reboot device to apply staged session"))
+        assertFalse(isSuccessfulApexStage(0, "Success. Reboot device to apply staged session\nFailure [INSTALL_FAILED]"))
         assertFalse(isSuccessfulApexStage(1, "Success"))
         assertFalse(isSuccessfulApexStage(0, ""))
         assertFalse(isSuccessfulApexStage(0, "Failure [INSTALL_FAILED]"))
