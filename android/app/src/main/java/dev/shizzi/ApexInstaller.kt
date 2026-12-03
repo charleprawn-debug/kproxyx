@@ -6,6 +6,7 @@ import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.security.MessageDigest
 
 data class StagingOutcome(val isStaged: Boolean, val rawOutput: String)
 
@@ -33,6 +34,21 @@ class ApexInstaller(private val deadlineMs: Long = DEFAULT_DEADLINE_MS) {
             ParcelFileDescriptor.AutoCloseInputStream(apex).use { source ->
                 staged.outputStream().use(source::copyTo)
             }
+            // Validate in the privileged process too, including the legacy
+            // install entry point that accepts a local file path.
+            check(staged.length() == TetheringApex.SIZE_BYTES) { "Invalid compatibility module size" }
+            val digest = MessageDigest.getInstance("SHA-256")
+            staged.inputStream().use { source ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = source.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            check(digest.digest().joinToString("") { "%02x".format(it) } == TetheringApex.SHA_256) {
+                "Invalid compatibility module checksum"
+            }
             install(staged.absolutePath)
         } finally {
             staged.delete()
@@ -53,7 +69,7 @@ class ApexInstaller(private val deadlineMs: Long = DEFAULT_DEADLINE_MS) {
         drainPool.shutdownNow()
 
         return StagingOutcome(
-            isStaged = didExit && output.contains(SUCCESS_MARKER, ignoreCase = true),
+            isStaged = didExit && isSuccessfulApexStage(process.exitValue(), output),
             rawOutput = when {
                 didExit -> output
                 else -> "pm install did not exit within ${deadlineMs}ms\n$output"
@@ -75,6 +91,5 @@ class ApexInstaller(private val deadlineMs: Long = DEFAULT_DEADLINE_MS) {
 
         const val STAGING_DIR = "/data/local/tmp"
 
-        const val SUCCESS_MARKER = "Success"
     }
 }

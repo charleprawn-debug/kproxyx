@@ -15,6 +15,8 @@ class TetherSession(private val context: Context) {
     private var resources: SessionResources? = null
     private var state = SessionState.IDLE
     private var detail = "not started"
+    private var phase = SessionPhase.IDLE
+    private var errorCode: String? = null
     private var interfaceName: String? = null
 
     private var activeSince: Long = 0
@@ -44,6 +46,7 @@ class TetherSession(private val context: Context) {
         usbTethering = usb
         usbDownstream = UsbDownstream(usb, usbLink, SessionLog::info)
         state = SessionState.STARTING
+        errorCode = null
         SessionLog.info(
             "session start requested (vpn mode ${mode.name.lowercase()}, " +
                 "usb tethering ${usb.name.lowercase()})",
@@ -65,18 +68,25 @@ class TetherSession(private val context: Context) {
 
         return runCatching { bringUp() }
             .getOrElse { failure ->
+                val failedPhase = phase
                 Log.e(TAG, "start failed", failure)
                 SessionLog.error(
-                    "start failed: ${failure.javaClass.simpleName}: ${failure.message}",
+                    "start failed at $failedPhase: ${failure.stackTraceToString()}",
                 )
-                stop()
+                // A cleanup exception must not hide the original failure.
+                runCatching { stop() }.onFailure {
+                    SessionLog.error("failed-start cleanup: ${it.stackTraceToString()}")
+                }
                 state = SessionState.ERROR
+                phase = failedPhase
+                errorCode = failedPhase.errorCode
                 detail = "${failure.javaClass.simpleName}: ${failure.message}"
                 status()
             }
     }
 
     private fun bringUp(): String {
+        phase = SessionPhase.TEST_NETWORK
         val group = SessionResources(testNetworkApi, context.connectivityManager())
         resources = group
 
@@ -84,19 +94,25 @@ class TetherSession(private val context: Context) {
         interfaceName = name
         SessionLog.info("tun up: $name (mtu $TUN_MTU, $TUN_ADDRESS, $TUN_ADDRESS_V6)")
 
+        phase = SessionPhase.DATAPATH
         group.startDatapath(TUN_MTU)
         SessionLog.info("datapath attached to $name")
+        phase = SessionPhase.VPN
         followVpn(group)
 
+        phase = SessionPhase.UPSTREAM_SELECTION
         preferTestNetworks()
+        phase = SessionPhase.HOTSPOT
         val isTethered = restartDownstream()
 
         if (isTethered || !usbDownstream.canStartUntethered) {
+            phase = SessionPhase.UPSTREAM_VERIFICATION
             verifyUpstream(name)
             SessionLog.info("upstream verified: $name is sole upstream")
         }
 
         state = SessionState.ACTIVE
+        phase = SessionPhase.ACTIVE
         activeSince = System.currentTimeMillis()
         detail = "tethered clients routing through $name"
 
@@ -253,6 +269,8 @@ class TetherSession(private val context: Context) {
         interfaceName = null
         activeSince = 0
         state = if (downstreamProblem == null) SessionState.IDLE else SessionState.ERROR
+        phase = SessionPhase.IDLE
+        errorCode = if (downstreamProblem == null) null else "STOP_FAILED"
         detail = downstreamProblem ?: "stopped"
 
         when (downstreamProblem) {
@@ -280,6 +298,8 @@ class TetherSession(private val context: Context) {
     fun status(): String = JSONObject().apply {
         put("state", state.name)
         put("detail", detail)
+        put("phase", phase.name)
+        put("errorCode", errorCode ?: JSONObject.NULL)
         put("isWaitingForUsb", isActive && usbDownstream.isWaitingForUsb)
         put("interface", interfaceName ?: JSONObject.NULL)
 
