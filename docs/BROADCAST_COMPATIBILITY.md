@@ -1,5 +1,51 @@
 # Broadcast compatibility and USB debugging setup
 
+## Startup recovery follow-up (2.3.3)
+
+Comparison repeated against Shizzi `c22f24f577755fb5dd0414d2b4adc3199d5ef84d`.
+The helper was also missing Shizuku's reserved `destroy()` transaction and
+Shizzi's `HelperSuccession` handling. Removing its service record therefore did
+not terminate that process. Old helpers could survive replacement and their
+cleanup could interfere with the next session (the case handled by upstream
+issue #87). The transaction is now implemented with teardown and guaranteed
+process exit; all existing application RPC numbers are explicitly preserved.
+New starts wait for predecessors and retire only exact same-package,
+same-UID broadcast helpers, with identity revalidation before signaling.
+The shared ADB server, other app processes and external Shizzi are excluded.
+
+The 2.3.2 screen removed the only user-accessible module-repair path while the
+controller still rejected missing `setPreferTestNetworks`. That left eligible
+Android 11/12 devices at a generic Start error, unlike Shizzi's repair flow.
+This is a verified source-level difference, not a confirmed diagnosis for the
+four reported phones: their Android/module versions and failure logs were not supplied.
+
+- Start preserves the capability report and exposes a repair action **only after
+  a repairable failure**, without restoring a permanent compatibility panel.
+- Download/staging requires explicit in-app consent describing a system-module
+  change and manual reboot. No automatic download, install, or reboot on Start.
+- Eligibility is rechecked before and after downloading. A resolvable equal/newer
+  module cannot be downgraded; Android 13+, 32-bit-only devices and missing
+  test-network support are excluded. Android still validates the module/signature.
+- The privileged installer verifies the pinned size and SHA-256, and requires
+  both exit code zero and an explicit `Success` or
+  `Success. Reboot device to apply staged session` line from `pm` (the Android
+  11/12 PackageManagerShellCommand staged-session result). Error output
+  containing the word "success" is not a staged update.
+- Helper status includes a stable startup phase/error code. Network creation,
+  native datapath, VPN, selection, hotspot and route verification now get distinct
+  Arabic/English messages. Full exceptions remain in diagnostics, not user text.
+  Polling no longer replaces a specific operation failure with a generic message.
+- Failure cleanup cannot overwrite the original startup exception.
+
+No claim of universal Shizzi device or feature parity: the native libbox APK
+remains arm64-only, and Shizzi's additional wired/automation features are not
+imported. No changes to backend, database, VPN routing or shared ADB lifecycle.
+In particular, this does not merge the separate open ADB lifecycle proposal.
+
+Validation must distinguish deterministic tests and builds from real-device
+hotspot forwarding. Redmi 10, Tecno Spark 6, Infinix Hot 10 and Galaxy A52 still
+need installation/start/traffic/stop testing with their actual OS and module.
+
 ## Interface and stop follow-up (2.3.2)
 
 The user-facing compatibility panel and its install dialog were removed at the

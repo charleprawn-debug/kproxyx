@@ -5,7 +5,8 @@ import com.proxyplatform.app.adb.AdbShizukuServerSession
 import dev.shizzi.TetherClient
 import dev.shizzi.UsbTethering
 import dev.shizzi.VpnMode
-import dev.shizzi.isFixableByModuleInstall
+import dev.shizzi.TetheringApex
+import dev.shizzi.TetheringModuleInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -50,8 +51,8 @@ internal object NetworkBroadcastController {
             appendLog(context, "Binder READY; binding TetherService through Shizuku UserService")
             val capabilities = tetherClient.checkCompatibility()
             appendLog(context, "COMPATIBILITY: $capabilities")
-            check(capabilities.all { it.isPresent }) {
-                "Required tethering APIs are unavailable on this device"
+            if (capabilities.any { !it.isPresent }) {
+                throw BroadcastCompatibilityFailure(capabilities, canRepairModule(context, capabilities))
             }
             val vpnMode = if (ProxyVpnService.isRunning(context)) VpnMode.NEVER else VpnMode.AUTO
             val result = tetherClient.start(
@@ -69,6 +70,37 @@ internal object NetworkBroadcastController {
 
     fun isServerReady(context: Context): Boolean = server(context).isReady()
 
+    private fun canRepairModule(context: Context, capabilities: List<dev.shizzi.CapabilityResult>): Boolean =
+        broadcastModuleRepairAllowed(
+            capabilities, android.os.Build.VERSION.SDK_INT, android.os.Build.SUPPORTED_ABIS.toList(),
+            TetheringModuleInfo(context).read().versionCode, TetheringApex.VERSION_CODE,
+        )
+
+    /** Invoked only after the user accepts the system-module warning. */
+    suspend fun repairCompatibility(context: Context): Result<Unit> = execute {
+        runCatching {
+            check(isServerReady(context)) { "Privileged server unavailable" }
+            check(JSONObject(tetherClient.status()).optString("state") in setOf("IDLE", "ERROR")) {
+                "Stop broadcast before staging a module"
+            }
+            check(canRepairModule(context, tetherClient.checkCompatibility())) {
+                "This device is not eligible for the compatibility module"
+            }
+            val file = dev.shizzi.ApexDownloader(context).download {}.getOrThrow()
+            try {
+                // Recheck after the download: don't stage on changed capability/module state.
+                check(canRepairModule(context, tetherClient.checkCompatibility())) {
+                    "Device eligibility changed during download"
+                }
+                val outcome = tetherClient.installTetheringApex(file.absolutePath)
+                appendLog(context, "MODULE: ${outcome.rawOutput}")
+                check(outcome.isStaged) { "Android rejected the compatibility module: ${outcome.rawOutput}" }
+            } finally {
+                file.delete()
+            }
+        }.onFailure { appendFailure(context, "MODULE", it) }
+    }
+
     suspend fun checkCompatibility(context: Context): Result<List<dev.shizzi.CapabilityResult>> = execute {
         runCatching {
             check(isServerReady(context))
@@ -83,7 +115,7 @@ internal object NetworkBroadcastController {
             check(state != "ACTIVE" && state != "STARTING") { "Stop broadcast before staging a module" }
             // Revalidate on the privileged connection; never stage on a
             // compatible or unsupported device merely because UI is stale.
-            check(tetherClient.checkCompatibility().isFixableByModuleInstall()) {
+            check(canRepairModule(context, tetherClient.checkCompatibility())) {
                 "This device is not eligible for the compatibility module"
             }
             tetherClient.installTetheringApex(path).also { appendLog(context, "MODULE: ${it.rawOutput}") }

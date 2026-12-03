@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import kotlin.system.exitProcess
 
 class TetherService : ITetherService.Stub {
 
@@ -12,7 +13,9 @@ class TetherService : ITetherService.Stub {
 
     private val shellContext: Context by lazy { asShellContext(context) }
     private val runner: ProbeRunner by lazy { ProbeRunner(shellContext) }
-    private val session: TetherSession by lazy { TetherSession(shellContext) }
+    private val sessionDelegate = lazy { TetherSession(shellContext) }
+    private val session: TetherSession by sessionDelegate
+    private val succession by lazy { HelperSuccession() }
     private val compatibility: CompatibilityCheck by lazy { CompatibilityCheck(shellContext) }
     private val apexInstaller: ApexInstaller by lazy { ApexInstaller() }
 
@@ -26,9 +29,22 @@ class TetherService : ITetherService.Stub {
 
     override fun getContractVersion(): Int = CONTRACT_VERSION
 
+    /** Shizuku removes records, not processes; the helper must handle this RPC. */
+    override fun destroy() {
+        try {
+            // A compatibility-only bind must not initialize a session to destroy it.
+            if (sessionDelegate.isInitialized()) session.stop()
+        } catch (failure: Throwable) {
+            Log.e(TAG, "destroy: session cleanup failed", failure)
+        } finally {
+            exitProcess(0)
+        }
+    }
+
     override fun start(logging: Boolean, vpnMode: String?, usbTethering: String?): String {
         SessionLog.setEnabled(logging)
         return runCatching {
+            succession.retirePredecessors()
             session.start(parseVpnMode(vpnMode), parseUsbTethering(usbTethering))
         }
             .getOrElse { failure -> sessionError("start", failure) }

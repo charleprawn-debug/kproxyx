@@ -145,6 +145,12 @@ public class EmbeddedServerIntegrationTest {
                 assertEquals("ok", EmbeddedShellExecutor.execute("echo ok", 3_000).trim());
                 // Broadcast shutdown must not remove the shared privileged server.
                 Shizuku.unbindUserService(args, connection, true);
+                long helperDeadline = android.os.SystemClock.elapsedRealtime() + 10_000;
+                while (remote.get().pingBinder() && android.os.SystemClock.elapsedRealtime() < helperDeadline) {
+                    Thread.sleep(100);
+                }
+                assertFalse("Removed UserService must actually exit, not just lose its record",
+                        remote.get().pingBinder());
                 assertEquals("2000", EmbeddedShellExecutor.execute("id -u", 3_000).trim());
                 Log.i("KProxyXShizukuTest", "Production shell commands and UserService survived Wi-Fi off");
             } finally {

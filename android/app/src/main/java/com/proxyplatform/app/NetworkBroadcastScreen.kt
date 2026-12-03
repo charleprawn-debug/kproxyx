@@ -14,6 +14,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +57,9 @@ internal fun NetworkBroadcastScreen(
     var clients by remember { mutableStateOf<Int?>(null) }
     var traffic by remember { mutableStateOf<Long?>(null) }
     var vpnReady by remember { mutableStateOf(ProxyVpnService.isRunning(context)) }
+    var canRepairModule by remember { mutableStateOf(false) }
+    var showRepairConsent by remember { mutableStateOf(false) }
+    var moduleStaged by remember { mutableStateOf(false) }
 
     fun applyStatus(raw: String) {
         val parsed = runCatching { JSONObject(raw) }.getOrNull() ?: return
@@ -80,7 +85,11 @@ internal fun NetworkBroadcastScreen(
                     result.onSuccess { raw ->
                         applyStatus(raw)
                         if (runCatching { JSONObject(raw).optString("state") }.getOrNull() == "ERROR") {
-                            message = BroadcastUiMessages.operationResult("ERROR", false)
+                            // Preserve a more useful operation/repair error rather
+                            // than replacing it with a generic polling message.
+                            if (!messageIsError) message = BroadcastUiMessages.startFailure(
+                                JSONObject(raw).optString("errorCode"),
+                            )
                             messageIsError = true
                         }
                     }
@@ -153,6 +162,7 @@ internal fun NetworkBroadcastScreen(
                             operationVersion++
                             busy = true
                             message = null
+                            canRepairModule = false
                             scope.launch {
                                 try {
                                     val result = if (stopRequested) NetworkBroadcastController.stop(context)
@@ -163,11 +173,17 @@ internal fun NetworkBroadcastScreen(
                                             val state = runCatching { JSONObject(raw).optString("state") }.getOrDefault("")
                                             messageIsError = if (stopRequested) state !in setOf("IDLE", "READY")
                                                 else state !in setOf("ACTIVE", "STARTING")
-                                            message = BroadcastUiMessages.operationResult(state, stopRequested)
+                                            message = if (!stopRequested && state == "ERROR")
+                                                BroadcastUiMessages.startFailure(JSONObject(raw).optString("errorCode"))
+                                            else BroadcastUiMessages.operationResult(state, stopRequested)
                                         },
-                                        onFailure = {
+                                        onFailure = { failure ->
                                             messageIsError = true
-                                            message = if (stopRequested)
+                                            canRepairModule = failure is BroadcastCompatibilityFailure &&
+                                                failure.canInstallModule
+                                            message = if (failure is BroadcastCompatibilityFailure)
+                                                BroadcastUiMessages.startFailure("MISSING_APIS")
+                                            else if (stopRequested)
                                                 BroadcastUiMessages.operationResult("ERROR", true)
                                             else BroadcastUiMessages.failure(
                                                 NetworkBroadcastController.isServerReady(context), serverReady,
@@ -182,6 +198,23 @@ internal fun NetworkBroadcastScreen(
                         },
                         enabled = serverReady || running,
                         loading = busy,
+                    )
+                }
+            }
+        }
+        if (canRepairModule || moduleStaged) item {
+            KUNCard {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        if (moduleStaged)
+                            tr("تم تجهيز تحديث التوافق. أعد تشغيل الهاتف يدوياً، فعّل خدمة ADB ثم جرّب البث.",
+                                "The compatibility update is staged. Restart your phone manually, activate ADB, then retry sharing.")
+                        else tr("مثل Shizzi، قد تحتاج بعض أجهزة Android 11 و12 إلى تحديث مكوّن مشاركة الشبكة.",
+                            "Like Shizzi, some Android 11 and 12 devices need a tethering-module update."),
+                    )
+                    if (!moduleStaged) KUNSecondaryButton(
+                        tr("مراجعة إصلاح التوافق", "Review compatibility repair"),
+                        { showRepairConsent = true }, enabled = !busy && serverReady && !running,
                     )
                 }
             }
@@ -232,6 +265,41 @@ internal fun NetworkBroadcastScreen(
             )
         }
     }
+    if (showRepairConsent) AlertDialog(
+        onDismissRequest = { showRepairConsent = false },
+        title = { Text(tr("تحديث مكوّن النظام", "System module update")) },
+        text = { Text(tr(
+            "سيُنزّل نفس مكوّن APEX المستخدم في Shizzi، مع التحقق من حجمه وبصمته، ثم يُطلب من Android تجهيزه للتثبيت. هذا تغيير في مكوّن مشاركة الشبكة بالنظام وقد يرفضه جهازك. يحتاج إعادة تشغيل يدوية؛ لن نعيد تشغيل الهاتف تلقائياً. لن يتغير اسم نقطة الاتصال أو كلمة مرورها. هل توافق؟",
+            "This downloads the APEX module used by Shizzi, verifies its size and checksum, then asks Android to stage it. This changes the system tethering module and your device may reject it. A manual reboot is required; your phone will not reboot automatically. Your hotspot name and password will not change. Continue?",
+        )) },
+        dismissButton = { TextButton(onClick = { showRepairConsent = false }) {
+            Text(tr("إلغاء", "Cancel"))
+        } },
+        confirmButton = { TextButton(onClick = {
+            showRepairConsent = false
+            operationVersion++
+            busy = true
+            message = tr("جارٍ تنزيل تحديث التوافق وتجهيزه…", "Downloading and staging the compatibility update…")
+            messageIsError = false
+            scope.launch {
+                try {
+                    NetworkBroadcastController.repairCompatibility(context).fold(
+                        onSuccess = {
+                            moduleStaged = true
+                            canRepairModule = false
+                            message = tr("تم التجهيز. أعد تشغيل الهاتف يدوياً لتطبيق التحديث.",
+                                "Update staged. Restart your phone manually to apply it.")
+                        },
+                        onFailure = {
+                            messageIsError = true
+                            message = tr("تعذر تجهيز التحديث. تحقق من الإنترنت وجاهزية ADB. قد يرفض نظام الهاتف هذا المكوّن.",
+                                "Could not stage the update. Check internet and ADB readiness. Your phone may reject this module.")
+                        },
+                    )
+                } finally { busy = false }
+            }
+        }) { Text(tr("تنزيل وتجهيز التحديث", "Download and stage update")) } },
+    )
 }
 
 @Composable

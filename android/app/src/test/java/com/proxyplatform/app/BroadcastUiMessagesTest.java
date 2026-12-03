@@ -4,6 +4,15 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class BroadcastUiMessagesTest {
+    @Test public void failureCodesAreActionableWithoutReflectingRemoteDetails() {
+        String generic = BroadcastUiMessages.operationResult("ERROR", false);
+        for (String code : new String[] {"MISSING_APIS", "TEST_NETWORK_FAILED", "DATAPATH_FAILED",
+                "VPN_FAILED", "UPSTREAM_SELECTION_FAILED", "HOTSPOT_FAILED", "UPSTREAM_VERIFICATION_FAILED"}) {
+            assertNotEquals(generic, BroadcastUiMessages.startFailure(code));
+        }
+        assertEquals(generic, BroadcastUiMessages.startFailure("secret /data/local/tmp/log"));
+        assertEquals(generic, BroadcastUiMessages.startFailure(null));
+    }
     @Test public void recognizesOnlySuccessfulOperationStates() {
         assertEquals("نجح تشغيل البث.", BroadcastUiMessages.operationResult("ACTIVE", false));
         assertEquals("نجح إيقاف البث.", BroadcastUiMessages.operationResult("IDLE", true));
