@@ -23,6 +23,11 @@ class TetherService : ITetherService.Stub {
     constructor() : this(acquireSystemContext())
 
     constructor(context: Context) {
+        // Same as Shizzi's App.liftHiddenApiRestrictions(): without this, vendor
+        // ROMs (Samsung, Xiaomi, Tecno, Infinix) hide TetheringManager.setPreferTestNetworks
+        // and TestNetworkManager from reflection, so the compatibility check
+        // wrongly reports missing APIs and Start never succeeds.
+        liftHiddenApiRestrictions()
         this.context = context
         liveInstance = this
     }
@@ -197,4 +202,10 @@ class TetherService : ITetherService.Stub {
             field.set(context, SHELL_PACKAGE)
         }
     }
+}
+
+internal fun liftHiddenApiRestrictions() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+    runCatching { org.lsposed.hiddenapibypass.HiddenApiBypass.addHiddenApiExemptions("Landroid/net/", "L") }
+        .onFailure { Log.w("TetherService", "hidden api exemption failed: ${it.message}") }
 }
