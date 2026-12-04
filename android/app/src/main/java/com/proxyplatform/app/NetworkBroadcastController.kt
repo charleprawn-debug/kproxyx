@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /**
@@ -46,20 +47,28 @@ internal object NetworkBroadcastController {
                 WirelessDebuggingManager.checkState(context) == WirelessDebuggingManager.DebuggingState.READY) {
                 tr("اتصال Wireless ADB غير جاهز. افتح صفحة ADB وأعد الاتصال.", "Wireless ADB is not ready. Open the ADB page and reconnect.")
             }
-            appendLog(context, "START requested; reusing embedded server or launching it through Wireless ADB")
-            server(context).start().getOrThrow()
-            appendLog(context, "Binder READY; binding TetherService through Shizuku UserService")
-            val capabilities = tetherClient.checkCompatibility()
+            appendLog(context, "START requested on ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} " +
+                "(android ${android.os.Build.VERSION.RELEASE}, sdk ${android.os.Build.VERSION.SDK_INT}, " +
+                "abi ${android.os.Build.SUPPORTED_ABIS.joinToString()})")
+            appendLog(context, "STEP 1/3: reusing embedded server or launching it through Wireless ADB")
+            guardedStep(context, "SERVER_START", SERVER_START_TIMEOUT_MS) { server(context).start().getOrThrow() }
+            appendLog(context, "STEP 2/3: Binder READY; binding TetherService and checking compatibility")
+            val capabilities = guardedStep(context, "COMPATIBILITY", COMPATIBILITY_TIMEOUT_MS) {
+                tetherClient.checkCompatibility()
+            }
             appendLog(context, "COMPATIBILITY: $capabilities")
             if (capabilities.any { !it.isPresent }) {
                 throw BroadcastCompatibilityFailure(capabilities, canRepairModule(context, capabilities))
             }
             val vpnMode = if (ProxyVpnService.isRunning(context)) VpnMode.NEVER else VpnMode.AUTO
-            val result = tetherClient.start(
-                logging = true,
-                vpnMode = vpnMode,
-                usbTethering = UsbTethering.NEVER,
-            )
+            appendLog(context, "STEP 3/3: starting session (vpnMode=$vpnMode)")
+            val result = guardedStep(context, "SESSION_START", SESSION_START_TIMEOUT_MS) {
+                tetherClient.start(
+                    logging = true,
+                    vpnMode = vpnMode,
+                    usbTethering = UsbTethering.NEVER,
+                )
+            }
             appendResult(context, "START", result)
             result
         }.onFailure {
@@ -67,6 +76,34 @@ internal object NetworkBroadcastController {
             tetherClient.unbindAndStopDaemon()
         }
     }
+
+    /**
+     * Binder calls cannot be cancelled, so a step that never answers would keep
+     * the Start button spinning forever on some vendor ROMs. Race it against a
+     * deadline, log the elapsed time, and fail with a readable error instead.
+     */
+    private suspend fun <T> guardedStep(
+        context: Context,
+        name: String,
+        timeoutMs: Long,
+        block: suspend () -> T,
+    ): T {
+        val startedAt = System.currentTimeMillis()
+        val work = controllerScope.async { block() }
+        val value = withTimeoutOrNull(timeoutMs) { runCatching { work.await() } }
+        val elapsed = System.currentTimeMillis() - startedAt
+        if (value == null) {
+            appendLog(context, "$name TIMEOUT after ${elapsed}ms (limit ${timeoutMs}ms)")
+            runCatching { appendLog(context, "REMOTE LOG at timeout:\n" + server(context).readRemoteLog().getOrDefault("<none>").takeLast(6_000)) }
+            throw IllegalStateException("$name did not answer within ${timeoutMs / 1000}s")
+        }
+        appendLog(context, "$name finished in ${elapsed}ms")
+        return value.getOrThrow()
+    }
+
+    private const val SERVER_START_TIMEOUT_MS = 60_000L
+    private const val COMPATIBILITY_TIMEOUT_MS = 45_000L
+    private const val SESSION_START_TIMEOUT_MS = 90_000L
 
     fun isServerReady(context: Context): Boolean = server(context).isReady()
 
