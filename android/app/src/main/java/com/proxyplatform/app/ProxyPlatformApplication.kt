@@ -7,6 +7,8 @@ import android.os.Bundle
 class ProxyPlatformApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        // Shizzi lifts hidden-API limits at app start; broadcast depends on it.
+        dev.shizzi.liftHiddenApiRestrictions()
         AppLanguage.initialize(this)
         AdvancedOperationLog.installCrashHandler(this)
         AdvancedOperationLog.appStarted(this)
