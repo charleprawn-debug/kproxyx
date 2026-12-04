@@ -34,7 +34,7 @@ internal object ExternalShizukuBridgeClient {
         check(bound) { "Could not start isolated Shizuku process" }
         try {
             val binder = withTimeout(20_000L) { ready.await() }
-            block(binder)
+            return block(binder)
         } finally {
             runCatching { app.unbindService(connection) }
         }

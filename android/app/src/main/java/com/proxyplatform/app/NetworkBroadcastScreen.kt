@@ -330,7 +330,7 @@ internal fun NetworkBroadcastScreen(
                         },
                         onFailure = { failure ->
                             messageIsError = true
-                            message = broadcastRepairFailureMessage(failure, isArabic = AppLanguage.isArabic)
+                            message = broadcastRepairFailureMessage(failure, arabic = AppLanguage.isArabic)
                         },
                     )
                 } finally { busy = false }

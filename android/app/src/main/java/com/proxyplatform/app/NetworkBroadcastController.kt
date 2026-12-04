@@ -161,7 +161,8 @@ internal object NetworkBroadcastController {
     fun moduleStaged(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(MODULE_STAGED_KEY, false)) return false
-        if (TetheringModuleInfo(context).read().versionCode >= TetheringApex.VERSION_CODE) {
+        val installedVersionCode = TetheringModuleInfo(context).read().versionCode
+        if (installedVersionCode != null && installedVersionCode >= TetheringApex.VERSION_CODE) {
             prefs.edit().putBoolean(MODULE_STAGED_KEY, false).apply()
             return false
         }
