@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -256,6 +258,7 @@ internal fun NetworkBroadcastScreen(
                 }
             }
         }
+        item { BroadcastTerminal() }
         item {
             Text(
                 tr("إيقاف البث لا يوقف خدمة ADB أو بقية ميزات التطبيق. يتم استخدام اسم نقطة الاتصال وكلمة المرور المحفوظين في إعدادات هاتفك.",
@@ -320,5 +323,62 @@ internal fun ConnectionDetailRow(label: String, value: String, ready: Boolean) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         Text(value, style = MaterialTheme.typography.labelLarge,
             color = if (ready) KunPalette.Success else KunPalette.Muted, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Live transcript of every broadcast, Binder, server and ADB operation. */
+@Composable
+private fun BroadcastTerminal() {
+    val context = LocalContext.current
+    var text by remember { mutableStateOf("") }
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { NetworkBroadcastController.diagnostics(context) }
+                    .getOrElse { "diagnostics failed: ${it.message}" }
+            }
+            delay(1_000)
+        }
+    }
+    val scroll = androidx.compose.foundation.rememberScrollState()
+    LaunchedEffect(text) { scroll.scrollTo(scroll.maxValue) }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF0D1117)),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("سجل العمليات", "Operations log"), color = Color(0xFF7EE787),
+                    fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                        as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("broadcast-log", text))
+                    copied = true
+                }) { Text(if (copied) tr("تم النسخ", "Copied") else tr("نسخ", "Copy"), color = Color.White) }
+                TextButton(onClick = {
+                    NetworkBroadcastController.clearLogs(context)
+                    text = ""
+                    copied = false
+                }) { Text(tr("مسح", "Clear"), color = Color(0xFFFF7B72)) }
+            }
+            Box(
+                Modifier.fillMaxWidth().height(320.dp)
+                    .background(Color.Black, RoundedCornerShape(10.dp))
+                    .padding(8.dp),
+            ) {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(
+                        text.ifBlank { tr("لا توجد سجلات بعد", "No logs yet") },
+                        modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
+                        color = Color(0xFFC9D1D9),
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
     }
 }
