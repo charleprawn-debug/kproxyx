@@ -61,7 +61,10 @@ internal fun NetworkBroadcastScreen(
     var vpnReady by remember { mutableStateOf(ProxyVpnService.isRunning(context)) }
     var canRepairModule by remember { mutableStateOf(false) }
     var showRepairConsent by remember { mutableStateOf(false) }
-    var moduleStaged by remember { mutableStateOf(false) }
+    var showShizukuSetup by remember { mutableStateOf(false) }
+    var shizukuStatus by remember { mutableStateOf("NOT_CHECKED") }
+    var shizukuFlowForRepair by remember { mutableStateOf(true) }
+    var moduleStaged by remember { mutableStateOf(NetworkBroadcastController.moduleStaged(context)) }
 
     fun applyStatus(raw: String) {
         val parsed = runCatching { JSONObject(raw) }.getOrNull() ?: return
@@ -77,6 +80,7 @@ internal fun NetworkBroadcastScreen(
     LaunchedEffect(Unit) {
         while (true) {
             serverReady = NetworkBroadcastController.isServerReady(context)
+            moduleStaged = NetworkBroadcastController.moduleStaged(context)
             vpnReady = ProxyVpnService.isRunning(context)
             if (!busy) {
                 val ticket = operationVersion
@@ -98,6 +102,19 @@ internal fun NetworkBroadcastScreen(
                 }
             }
             delay(2_500)
+        }
+    }
+
+    LaunchedEffect(showShizukuSetup) {
+        while (showShizukuSetup) {
+            shizukuStatus = runCatching { NetworkBroadcastController.externalShizukuState(context) }
+                .getOrDefault("NOT_RUNNING")
+            if (externalShizukuReady(shizukuStatus)) {
+                showShizukuSetup = false
+                if (shizukuFlowForRepair) showRepairConsent = true
+                break
+            }
+            delay(1_500)
         }
     }
 
@@ -146,6 +163,7 @@ internal fun NetworkBroadcastScreen(
                         when {
                             busy && stopping -> tr("ننتظر تأكيد إيقاف نقطة الاتصال.", "Waiting for the hotspot to finish stopping.")
                             running -> tr("يمكن لأجهزتك الاتصال بنقطة الوصول الخاصة بالهاتف.", "Your devices can connect to this phone's hotspot.")
+                            NetworkBroadcastController.externalRouteSelected(context) -> tr("مسار Shizuku الخارجي محفوظ لهذا الجهاز.", "The external Shizuku route is selected for this device.")
                             serverReady -> tr("اضغط تشغيل لبدء مشاركة الاتصال.", "Tap Start to begin sharing your connection.")
                             else -> tr("أكمل إعداد ADB أولاً، ثم ابدأ البث.", "Complete ADB setup first, then start sharing.")
                         },
@@ -181,10 +199,17 @@ internal fun NetworkBroadcastScreen(
                                         },
                                         onFailure = { failure ->
                                             messageIsError = true
-                                            canRepairModule = failure is BroadcastCompatibilityFailure &&
-                                                failure.canInstallModule
+                                            canRepairModule = (failure is BroadcastCompatibilityFailure && failure.canInstallModule) ||
+                                                (failure is ExternalShizukuRequired && failure.repairRequired)
+                                            if (failure is ExternalShizukuRequired) {
+                                                shizukuStatus = failure.status
+                                                shizukuFlowForRepair = failure.repairRequired
+                                                if (!failure.repairRequired) showShizukuSetup = true
+                                            }
                                             message = if (failure is BroadcastCompatibilityFailure)
                                                 BroadcastUiMessages.startFailure("MISSING_APIS")
+                                            else if (failure is ExternalShizukuRequired)
+                                                tr("يتطلب إصلاح التوافق تفعيل Shizuku ومنح الإذن لهذا التطبيق.", "Compatibility repair needs Shizuku to be running and authorized for this app.")
                                             else if (stopRequested)
                                                 BroadcastUiMessages.operationResult("ERROR", true)
                                             else BroadcastUiMessages.failure(
@@ -198,7 +223,7 @@ internal fun NetworkBroadcastScreen(
                                 }
                             }
                         },
-                        enabled = serverReady || running,
+                        enabled = serverReady || running || NetworkBroadcastController.externalRouteSelected(context),
                         loading = busy,
                     )
                 }
@@ -209,14 +234,20 @@ internal fun NetworkBroadcastScreen(
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         if (moduleStaged)
-                            tr("تم تجهيز تحديث التوافق. أعد تشغيل الهاتف يدوياً، فعّل خدمة ADB ثم جرّب البث.",
-                                "The compatibility update is staged. Restart your phone manually, activate ADB, then retry sharing.")
+                            tr("تم تجهيز تحديث التوافق. أعد تشغيل الهاتف يدوياً، ثم شغّل Shizuku وارجع إلى التطبيق.",
+                                "The compatibility update is staged. Restart your phone manually, then start Shizuku and return to the app.")
                         else tr("مثل Shizzi، قد تحتاج بعض أجهزة Android 11 و12 إلى تحديث مكوّن مشاركة الشبكة.",
                             "Like Shizzi, some Android 11 and 12 devices need a tethering-module update."),
                     )
                     if (!moduleStaged) KUNSecondaryButton(
                         tr("مراجعة إصلاح التوافق", "Review compatibility repair"),
-                        { showRepairConsent = true }, enabled = !busy && serverReady && !running,
+                        { scope.launch {
+                            shizukuFlowForRepair = true
+                            shizukuStatus = runCatching { NetworkBroadcastController.externalShizukuState(context) }
+                                .getOrDefault("NOT_RUNNING")
+                            if (externalShizukuReady(shizukuStatus)) showRepairConsent = true
+                            else showShizukuSetup = true
+                        } }, enabled = !busy && serverReady && !running,
                     )
                 }
             }
@@ -248,11 +279,15 @@ internal fun NetworkBroadcastScreen(
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text(tr("حالة الاتصال", "Connection status"), style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold)
-                    ConnectionDetailRow(tr("خدمة ADB", "ADB service"),
-                        if (serverReady) tr("جاهزة", "Ready") else tr("تحتاج إعداد", "Setup needed"), serverReady)
+                    ConnectionDetailRow(
+                        if (NetworkBroadcastController.externalRouteSelected(context)) tr("مسار Shizuku", "Shizuku route") else tr("خدمة ADB", "ADB service"),
+                        if (NetworkBroadcastController.externalRouteSelected(context)) tr("محدد", "Selected")
+                        else if (serverReady) tr("جاهزة", "Ready") else tr("تحتاج إعداد", "Setup needed"),
+                        serverReady || NetworkBroadcastController.externalRouteSelected(context),
+                    )
                     ConnectionDetailRow(tr("اتصال VPN", "VPN connection"),
                         if (vpnReady) tr("نشط", "Active") else tr("اختياري", "Optional"), vpnReady)
-                    if (!serverReady) KUNSecondaryButton(
+                    if (!serverReady && !NetworkBroadcastController.externalRouteSelected(context)) KUNSecondaryButton(
                         tr("إعداد اتصال ADB", "Set up ADB"), onGoToAdb, enabled = !busy,
                     )
                 }
@@ -293,15 +328,42 @@ internal fun NetworkBroadcastScreen(
                             message = tr("تم التجهيز. أعد تشغيل الهاتف يدوياً لتطبيق التحديث.",
                                 "Update staged. Restart your phone manually to apply it.")
                         },
-                        onFailure = {
+                        onFailure = { failure ->
                             messageIsError = true
-                            message = tr("تعذر تجهيز التحديث. تحقق من الإنترنت وجاهزية ADB. قد يرفض نظام الهاتف هذا المكوّن.",
-                                "Could not stage the update. Check internet and ADB readiness. Your phone may reject this module.")
+                            message = broadcastRepairFailureMessage(failure, isArabic = AppLanguage.isArabic)
                         },
                     )
                 } finally { busy = false }
             }
         }) { Text(tr("تنزيل وتجهيز التحديث", "Download and stage update")) } },
+    )
+    if (showShizukuSetup) AlertDialog(
+        onDismissRequest = { showShizukuSetup = false },
+        title = { Text(tr("إعداد Shizuku لإصلاح التوافق", "Set up Shizuku for compatibility repair")) },
+        text = { Text(when {
+            shizukuStatus == "NOT_INSTALLED" -> tr("تحتاج هذه المشكلة المؤهلة إلى تطبيق Shizuku الخارجي. ثبّته ثم ابدأ الخدمة من داخله.", "This eligible compatibility issue requires the external Shizuku app. Install it, then start its service.")
+            shizukuStatus == "NOT_RUNNING" -> tr("ابدأ خدمة Shizuku من التطبيق الخارجي ثم ارجع إلى هنا. سنعيد الفحص تلقائياً.", "Start the Shizuku service in its app, then return here. We will check again automatically.")
+            shizukuStatus == "PERMISSION_REQUIRED" -> tr("امنح KProxyX إذن Shizuku. لن يُطلب هذا الإذن على الأجهزة التي لا تحتاج إصلاح التوافق.", "Grant KProxyX Shizuku permission. This is not requested on devices that do not need compatibility repair.")
+            shizukuStatus.startsWith("UNSUPPORTED_UID") -> tr("هوية Shizuku غير مدعومة. شغّله بهوية shell أو root ثم أعد المحاولة.", "This Shizuku identity is unsupported. Start it with shell or root identity and retry.")
+            else -> tr("جارٍ التحقق من حالة Shizuku…", "Checking Shizuku status…")
+        }) },
+        dismissButton = { TextButton(onClick = { showShizukuSetup = false }) { Text(tr("إغلاق", "Close")) } },
+        confirmButton = { TextButton(onClick = {
+            when {
+                shizukuStatus == "NOT_INSTALLED" -> ShizukuGate.openDownloadPage(context)
+                shizukuStatus == "NOT_RUNNING" -> ShizukuGate.openManager(context)
+                shizukuStatus == "PERMISSION_REQUIRED" -> scope.launch {
+                    runCatching { NetworkBroadcastController.requestExternalShizukuPermission(context) }
+                }
+                externalShizukuReady(shizukuStatus) -> { showShizukuSetup = false; showRepairConsent = true }
+                else -> ShizukuGate.openManager(context)
+            }
+        }) { Text(when {
+            shizukuStatus == "NOT_INSTALLED" -> tr("تنزيل Shizuku", "Download Shizuku")
+            shizukuStatus == "NOT_RUNNING" -> tr("فتح Shizuku", "Open Shizuku")
+            shizukuStatus == "PERMISSION_REQUIRED" -> tr("طلب الإذن", "Request permission")
+            else -> tr("إعادة الفحص", "Check again")
+        }) } },
     )
 }
 
@@ -332,17 +394,24 @@ private fun BroadcastTerminal() {
     val context = LocalContext.current
     var text by remember { mutableStateOf("") }
     var copied by remember { mutableStateOf(false) }
+    val scroll = androidx.compose.foundation.rememberScrollState()
     LaunchedEffect(Unit) {
         while (true) {
-            text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val updated = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { NetworkBroadcastController.diagnostics(context) }
                     .getOrElse { "diagnostics failed: ${it.message}" }
             }
-            delay(1_000)
+            if (updated != text) {
+                val wasAtBottom = scroll.value >= scroll.maxValue - 120
+                text = updated
+                if (wasAtBottom) {
+                    delay(16)
+                    scroll.scrollTo(scroll.maxValue)
+                }
+            }
+            delay(2_500)
         }
     }
-    val scroll = androidx.compose.foundation.rememberScrollState()
-    LaunchedEffect(text) { scroll.scrollTo(scroll.maxValue) }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),

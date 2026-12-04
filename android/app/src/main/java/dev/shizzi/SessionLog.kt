@@ -2,7 +2,6 @@ package dev.shizzi
 
 import android.util.Log
 import java.io.File
-import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -21,8 +20,6 @@ object SessionLog {
 
     const val SHELL_PATH = "/data/local/tmp/shizzi.log"
 
-    private const val MAX_BYTES = 1_000_000L
-    private const val KEEP_BYTES = 500_000L
 
     private val TIMESTAMP = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
 
@@ -65,7 +62,6 @@ object SessionLog {
 
             if (isNew) file.setReadable(true, false)
 
-            truncateIfLarge(writePath)
         }.onFailure { failure ->
             Log.w(TAG, "append failed: ${failure.message}")
         }
@@ -98,23 +94,6 @@ object SessionLog {
 
         val (timestamp, level, message) = match.destructured
         return LogEntry(timestamp, LogLevel.valueOf(level), message)
-    }
-
-    private fun truncateIfLarge(path: String) {
-        val file = File(path)
-        if (file.length() <= MAX_BYTES) return
-
-        val kept = RandomAccessFile(file, "r").use { reader ->
-            reader.seek(file.length() - KEEP_BYTES)
-
-            reader.readLine()
-
-            val remaining = ByteArray((reader.length() - reader.filePointer).toInt())
-            reader.readFully(remaining)
-            remaining
-        }
-
-        file.writeBytes(kept)
     }
 
     private fun priorityOf(level: LogLevel): Int = when (level) {

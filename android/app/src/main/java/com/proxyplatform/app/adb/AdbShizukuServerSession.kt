@@ -64,11 +64,13 @@ internal class AdbShizukuServerSession private constructor(
         echo '--- stdout/stderr ---'
         cat '${EmbeddedServerCommand.logPath(BuildConfig.APPLICATION_ID)}' 2>/dev/null || true
         echo '--- UserService ---'
-        tail -n 100 '/data/local/tmp/kproxyx-${BuildConfig.APPLICATION_ID}-userservice.log' 2>/dev/null || true
+        cat '/data/local/tmp/kproxyx-${BuildConfig.APPLICATION_ID}-userservice.log' 2>/dev/null || true
+        echo '--- Shizzi privileged session transcript ---'
+        cat '/data/local/tmp/shizzi.log' 2>/dev/null || true
         echo '--- process ---'
         ps -A -o PID,PPID,UID,NAME 2>/dev/null | grep -F '${EmbeddedServerCommand.processName(BuildConfig.APPLICATION_ID)}' || true
         echo '--- logcat ---'
-        logcat -d -t 150 -v brief \
+        logcat -d -v brief \
           -s KProxyXShizuku:V Service:V ShizukuServiceStarter:V UserServiceManager:V ShizukuProvider:V AndroidRuntime:E libc:F '*:S' \
           2>/dev/null || true
         """.trimIndent()
@@ -76,15 +78,26 @@ internal class AdbShizukuServerSession private constructor(
         // embedded server's existing, permission-checked process API to read
         // diagnostics without reconnecting Wi-Fi or requiring external apps.
         val result = if (isReady()) execute(command) else adb.execute(command)
-        val prefs = context.getSharedPreferences("embedded_server_diagnostics", Context.MODE_PRIVATE)
+        val cache = java.io.File(context.filesDir, "embedded-server-remote.log")
         result.getOrNull()?.takeIf { it.isNotBlank() }?.let {
-            prefs.edit().putString("last_log", it).apply()
+            runCatching { cache.writeText(it, Charsets.UTF_8) }
         }
         return result.recoverCatching {
-            val cached = prefs.getString("last_log", "").orEmpty()
+            val cached = runCatching { cache.takeIf(java.io.File::exists)?.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
             check(cached.isNotBlank()) { "السيرفر وADB غير متاحين لقراءة السجل" }
             "--- آخر سجل محفوظ؛ تعذر الاتصال بالسيرفر وADB حالياً ---\n$cached"
         }
+    }
+
+    fun clearRemoteLogs(): Result<Unit> = runCatching {
+        java.io.File(context.filesDir, "embedded-server-remote.log").delete()
+        context.getSharedPreferences("embedded_server_diagnostics", Context.MODE_PRIVATE)
+            .edit().remove("last_log").apply()
+        val packageName = BuildConfig.APPLICATION_ID
+        val command = "rm -f '${EmbeddedServerCommand.logPath(packageName)}' '/data/local/tmp/kproxyx-$packageName-userservice.log' '/data/local/tmp/shizzi.log'"
+        val result = if (isReady()) execute(command) else adb.execute(command)
+        result.getOrThrow()
+        Unit
     }
 
     // This application intentionally implements Shizuku's manager role.
