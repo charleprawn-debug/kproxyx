@@ -1,11 +1,9 @@
 package com.proxyplatform.app
 
+import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
-import android.os.Handler
-import android.os.Looper
-import android.os.Process
 import dev.shizzi.TetherClient
 import dev.shizzi.UsbTethering
 import dev.shizzi.VpnMode
@@ -31,13 +29,17 @@ class ExternalShizukuBridgeService : Service() {
                 is ShizukuStatus.UnsupportedIdentity -> "UNSUPPORTED_UID:${state.uid}"
                 is ShizukuStatus.Ready -> "READY:${state.uid}"
             }
-            if (state is ShizukuStatus.NotRunning || state is ShizukuStatus.NotInstalled) {
-                // The provider receives Shizuku's Binder when its process starts.
-                // Recycle this helper after the status reply so the next check,
-                // after the user starts Shizuku, performs a fresh handshake.
-                Handler(Looper.getMainLooper()).postDelayed({ Process.killProcess(Process.myPid()) }, 700L)
-            }
             return result
+        }
+
+        // This helper has no Shizuku provider of its own: the main process
+        // receives the manager Binder and relays it before every call. Only
+        // adopt it when the current one is missing or its server has died.
+        @SuppressLint("RestrictedApi")
+        override fun attachShizukuBinder(binder: IBinder?) {
+            if (binder == null || !binder.pingBinder()) return
+            if (Shizuku.pingBinder()) return
+            Shizuku.onBinderReceived(binder, packageName)
         }
 
         override fun requestPermission() {

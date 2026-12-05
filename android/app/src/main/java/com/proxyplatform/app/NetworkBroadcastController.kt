@@ -18,9 +18,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /**
- * Uses the embedded Binder by default. Only an actually missing compatibility
- * capability on an eligible Android 11/12 device may select the isolated
- * external Shizuku process. The old app_process/LocalSocket helper is unused.
+ * Adaptive broadcast controller. Wireless ADB with the embedded Binder is the
+ * default. When the embedded helper cannot be reached or reports a missing
+ * tethering API, the session moves to the external Shizuku manager in its
+ * isolated process (the channel Shizzi uses), which also stages the
+ * compatibility module on eligible Android 11/12 devices.
+ * The old app_process/LocalSocket helper is unused.
  */
 internal object NetworkBroadcastController {
     private const val PREFS = "network_broadcast_diagnostics"
@@ -33,6 +36,7 @@ internal object NetworkBroadcastController {
     private val operationMutex = Mutex()
     private val tetherClient = TetherClient()
     @Volatile private var clearInProgress = false
+    @Volatile private var embeddedHelperFailedAt = 0L
 
     private fun server(context: Context) = AdbShizukuServerSession.get(context)
 
@@ -48,66 +52,44 @@ internal object NetworkBroadcastController {
 
     suspend fun start(context: Context): Result<String> = execute {
         runCatching {
-            val externalSelected = externalRouteSelected(context)
-            if (externalSelected) {
-                appendLog(context, "START selected external Shizuku route from persisted repair eligibility")
-                val state = ExternalShizukuBridgeClient.use(context) { it.state() }
-                if (!externalShizukuReady(state)) throw ExternalShizukuRequired(state, repairRequired = false)
-                val raw = ExternalShizukuBridgeClient.use(context) { it.status() }
-                val current = JSONObject(raw).optString("state")
-                if (current == "ACTIVE" || current == "STARTING") return@runCatching raw
-                val vpnMode = if (ProxyVpnService.isRunning(context)) VpnMode.NEVER else VpnMode.AUTO
-                val started = guardedStep(context, "EXTERNAL_SESSION_START", SESSION_START_TIMEOUT_MS) {
-                    ExternalShizukuBridgeClient.use(context) { it.start(true, vpnMode.name, UsbTethering.NEVER.name) }
-                }
-                appendResult(context, "EXTERNAL_START", started)
-                return@runCatching started
+            appendLog(context, "START requested on ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} " +
+                "(android ${android.os.Build.VERSION.RELEASE}, sdk ${android.os.Build.VERSION.SDK_INT}, " +
+                "abi ${android.os.Build.SUPPORTED_ABIS.joinToString()})")
+            if (broadcastStartRoute(externalRouteSelected(context), false, null) == BroadcastRoute.EXTERNAL_SHIZUKU) {
+                return@runCatching startThroughExternal(context, "route saved for this device", null)
+            }
+            // A helper that failed moments ago is skipped only when Shizuku can
+            // take over right now; otherwise Wireless ADB gets another chance.
+            if (embeddedHelperBackoff() && externalShizukuReady(probeExternalState(context))) {
+                return@runCatching startThroughExternal(context, "embedded helper failed recently", null)
             }
             require(isServerReady(context) ||
                 WirelessDebuggingManager.checkState(context) == WirelessDebuggingManager.DebuggingState.READY) {
                 tr("اتصال Wireless ADB غير جاهز. افتح صفحة ADB وأعد الاتصال.", "Wireless ADB is not ready. Open the ADB page and reconnect.")
             }
-            appendLog(context, "START requested on ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} " +
-                "(android ${android.os.Build.VERSION.RELEASE}, sdk ${android.os.Build.VERSION.SDK_INT}, " +
-                "abi ${android.os.Build.SUPPORTED_ABIS.joinToString()})")
             appendLog(context, "STEP 1/3: reusing embedded server or launching it through Wireless ADB")
             guardedStep(context, "SERVER_START", SERVER_START_TIMEOUT_MS) { server(context).start().getOrThrow() }
             appendLog(context, "STEP 2/3: Binder READY; binding TetherService and checking compatibility")
-            val capabilities = guardedStep(context, "COMPATIBILITY", COMPATIBILITY_TIMEOUT_MS) {
-                tetherClient.checkCompatibility()
-            }
-            appendLog(context, "COMPATIBILITY: $capabilities")
-            if (capabilities.any { !it.isPresent }) {
-                val repairEligible = canRepairModule(context, capabilities)
-                if (repairEligible) {
-                    appendLog(context, "Eligible Android 11/12 compatibility failure: probing external Shizuku in isolated process")
-                    val externalState = ExternalShizukuBridgeClient.use(context) { it.state() }
-                    if (!externalShizukuReady(externalState)) throw ExternalShizukuRequired(externalState, repairRequired = true)
-                    val externalCapabilities = parseCapabilities(
-                        ExternalShizukuBridgeClient.use(context) { it.compatibility() },
-                    )
-                    appendLog(context, "External Shizuku compatibility: $externalCapabilities")
-                    if (externalCapabilities.any { !it.isPresent }) {
-                        throw BroadcastCompatibilityFailure(externalCapabilities, true)
-                    }
-                    val vpnMode = if (ProxyVpnService.isRunning(context)) VpnMode.NEVER else VpnMode.AUTO
-                    appendLog(context, "STEP 3/3: starting session through external Shizuku (vpnMode=$vpnMode)")
-                    val result = guardedStep(context, "EXTERNAL_SESSION_START", SESSION_START_TIMEOUT_MS) {
-                        ExternalShizukuBridgeClient.use(context) {
-                            it.start(true, vpnMode.name, UsbTethering.NEVER.name)
-                        }
-                    }
-                    val state = runCatching { JSONObject(result).optString("state") }.getOrDefault("")
-                    if (state == "ACTIVE" || state == "STARTING") {
-                        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                            .putBoolean(EXTERNAL_ROUTE_KEY, true).apply()
-                    }
-                    appendResult(context, "EXTERNAL_START", result)
-                    return@runCatching result
+            val capabilities = try {
+                guardedStep(context, "COMPATIBILITY", COMPATIBILITY_TIMEOUT_MS) {
+                    tetherClient.checkCompatibility()
                 }
-                throw BroadcastCompatibilityFailure(capabilities, false)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (helperFailure: Throwable) {
+                // The embedded helper could not be bound on this ROM. Shizzi
+                // works on such devices through the Shizuku manager, so hand
+                // the session to it instead of reporting a dead end.
+                embeddedHelperFailedAt = System.currentTimeMillis()
+                appendFailure(context, "EMBEDDED_HELPER", helperFailure)
+                tetherClient.unbindAndStopDaemon()
+                return@runCatching startThroughExternal(context, "embedded helper unavailable", null)
             }
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(EXTERNAL_ROUTE_KEY, false).apply()
+            embeddedHelperFailedAt = 0L
+            appendLog(context, "COMPATIBILITY: $capabilities")
+            if (broadcastStartRoute(false, false, capabilities) == BroadcastRoute.EXTERNAL_SHIZUKU) {
+                return@runCatching startThroughExternal(context, "embedded compatibility check incomplete", capabilities)
+            }
             val vpnMode = if (ProxyVpnService.isRunning(context)) VpnMode.NEVER else VpnMode.AUTO
             appendLog(context, "STEP 3/3: starting session (vpnMode=$vpnMode)")
             val result = guardedStep(context, "SESSION_START", SESSION_START_TIMEOUT_MS) {
@@ -121,8 +103,79 @@ internal object NetworkBroadcastController {
             result
         }.onFailure {
             appendFailure(context, "START", it)
-            tetherClient.unbindAndStopDaemon()
+            if (it !is ExternalShizukuRequired && it !is BroadcastCompatibilityFailure &&
+                !externalRouteSelected(context)) {
+                tetherClient.unbindAndStopDaemon()
+            }
         }
+    }
+
+    /**
+     * Runs the session exactly the way Shizzi does: a UserService started by
+     * the external Shizuku manager. Requires Shizuku to be installed, running
+     * and authorized; the screen guides the user through that when it is not.
+     *
+     * @param embeddedCapabilities the embedded helper's report, when it answered.
+     */
+    private suspend fun startThroughExternal(
+        context: Context,
+        reason: String,
+        embeddedCapabilities: List<dev.shizzi.CapabilityResult>?,
+    ): String {
+        appendLog(context, "ROUTE external Shizuku ($reason)")
+        val state = probeExternalState(context)
+        appendLog(context, "External Shizuku state: $state")
+        if (!externalShizukuReady(state)) {
+            val repairRequired = embeddedCapabilities != null && canRepairModule(context, embeddedCapabilities)
+            throw ExternalShizukuRequired(state, repairRequired)
+        }
+        val raw = ExternalShizukuBridgeClient.use(context) { it.status() }
+        val current = runCatching { JSONObject(raw).optString("state") }.getOrDefault("")
+        if (current == "ACTIVE" || current == "STARTING") {
+            selectExternalRoute(context)
+            return raw
+        }
+        val capabilities = guardedStep(context, "EXTERNAL_COMPATIBILITY", COMPATIBILITY_TIMEOUT_MS) {
+            parseCapabilities(ExternalShizukuBridgeClient.use(context) { it.compatibility() })
+        }
+        appendLog(context, "External Shizuku compatibility: $capabilities")
+        if (capabilities.isEmpty() || capabilities.any { !it.isPresent }) {
+            throw BroadcastCompatibilityFailure(capabilities, canRepairModule(context, capabilities))
+        }
+        val vpnMode = if (ProxyVpnService.isRunning(context)) VpnMode.NEVER else VpnMode.AUTO
+        appendLog(context, "STEP 3/3: starting session through external Shizuku (vpnMode=$vpnMode)")
+        val result = guardedStep(context, "EXTERNAL_SESSION_START", SESSION_START_TIMEOUT_MS) {
+            ExternalShizukuBridgeClient.use(context) { it.start(true, vpnMode.name, UsbTethering.NEVER.name) }
+        }
+        val started = runCatching { JSONObject(result).optString("state") }.getOrDefault("")
+        if (started == "ACTIVE" || started == "STARTING") selectExternalRoute(context)
+        appendResult(context, "EXTERNAL_START", result)
+        return result
+    }
+
+    /** Never throws: an unreachable helper process is reported as not running. */
+    private suspend fun probeExternalState(context: Context): String =
+        runCatching { ExternalShizukuBridgeClient.use(context) { it.state() } }
+            .getOrElse { failure ->
+                appendFailure(context, "EXTERNAL_STATE", failure)
+                "NOT_RUNNING"
+            }
+
+    private fun embeddedHelperBackoff(): Boolean = embeddedHelperBackoffActive(
+        embeddedHelperFailedAt, System.currentTimeMillis(), EMBEDDED_HELPER_BACKOFF_MS,
+    )
+
+    /** Use the Shizuku manager for broadcast on this device from now on. */
+    fun selectExternalRoute(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(EXTERNAL_ROUTE_KEY, true).apply()
+    }
+
+    /** Return to Wireless ADB; a staged compatibility update is unaffected. */
+    fun selectEmbeddedRoute(context: Context) {
+        embeddedHelperFailedAt = 0L
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(EXTERNAL_ROUTE_KEY, false).apply()
     }
 
     /**
@@ -152,6 +205,7 @@ internal object NetworkBroadcastController {
     private const val SERVER_START_TIMEOUT_MS = 60_000L
     private const val COMPATIBILITY_TIMEOUT_MS = 45_000L
     private const val SESSION_START_TIMEOUT_MS = 90_000L
+    private const val EMBEDDED_HELPER_BACKOFF_MS = 5 * 60_000L
 
     fun isServerReady(context: Context): Boolean = server(context).isReady()
 
@@ -179,8 +233,8 @@ internal object NetworkBroadcastController {
     suspend fun repairCompatibility(context: Context): Result<Unit> = execute {
         var phase = "PRECHECK"
         runCatching {
-            val externalState = ExternalShizukuBridgeClient.use(context) { it.state() }
-            check(externalShizukuReady(externalState)) { "External Shizuku is not ready ($externalState)" }
+            val externalState = probeExternalState(context)
+            if (!externalShizukuReady(externalState)) throw ExternalShizukuRequired(externalState, repairRequired = true)
             check(JSONObject(ExternalShizukuBridgeClient.use(context) { it.status() }).optString("state") in setOf("IDLE", "ERROR")) {
                 "Stop broadcast before staging a module"
             }
@@ -288,10 +342,18 @@ internal object NetworkBroadcastController {
                 return@runCatching ExternalShizukuBridgeClient.use(context) { it.status() }
                     .also { appendResult(context, "EXTERNAL_STATUS", it) }
             }
-            if (!server(context).isReady()) {
+            // Do not respawn a helper that just failed every few seconds.
+            if (!server(context).isReady() || embeddedHelperBackoff()) {
                 return@runCatching JSONObject().put("state", "READY").put("detail", "Stopped").toString()
             }
-            val raw = tetherClient.status()
+            val raw = try {
+                tetherClient.status()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (helperFailure: Throwable) {
+                embeddedHelperFailedAt = System.currentTimeMillis()
+                throw helperFailure
+            }
             appendResult(context, "STATUS", raw)
             raw
         }.onFailure { appendFailure(context, "STATUS", it) }
@@ -369,8 +431,7 @@ internal object NetworkBroadcastController {
         }
     }
 
-    suspend fun externalShizukuState(context: Context): String =
-        ExternalShizukuBridgeClient.use(context) { it.state() }
+    suspend fun externalShizukuState(context: Context): String = probeExternalState(context)
 
     suspend fun requestExternalShizukuPermission(context: Context) {
         ExternalShizukuBridgeClient.use(context) { it.requestPermission() }

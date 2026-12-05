@@ -10,4 +10,6 @@ interface IExternalShizukuBridge {
     String installApex(String path);
     String dumpsysTethering();
     String clearSessionLog();
+    // The main process receives the external manager Binder and relays it here.
+    void attachShizukuBinder(IBinder binder);
 }

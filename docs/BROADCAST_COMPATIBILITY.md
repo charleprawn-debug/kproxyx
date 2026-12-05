@@ -1,5 +1,46 @@
 # Broadcast compatibility and USB debugging setup
 
+## Adaptive Wireless ADB / Shizuku routing (2.3.4)
+
+Diagnosed from a device log where Shizzi worked and this app did not:
+
+```
+W/ShizukuServiceStarter: unable to start service com.proxyplatform.app/dev.shizzi.TetherService...
+  at rikka.shizuku.server.UserService.create(UserService.java:75)
+Caused by: java.lang.NullPointerException: ... String.equals(java.lang.Object) on a null object reference
+  at android.app.LoadedApk.makeApplicationInner(LoadedApk.java:1516)
+```
+
+- **Embedded helper bootstrap.** The embedded server still created the
+  UserService through `LoadedApk.makeApplication()`. Vendor-patched
+  `makeApplicationInner()` implementations dereference a process name that is
+  null in an `app_process` helper, so the helper never started and every bind
+  timed out after 35 s. Current upstream Shizuku (what Shizzi runs on) gives the
+  service the package context and never calls `makeApplication()`. The embedded
+  `UserService` now keeps the Application bootstrap where it works and falls
+  back to the upstream behaviour when it throws.
+- **External Shizuku Binder delivery.** The manager pushes its Binder only when
+  it starts or when the app comes to the foreground. It was received inside
+  `:external_shizuku`, a process the app bound per call and even killed itself
+  after a "not running" answer, so a recycled process reported Shizuku as not
+  running while it was running and repair failed at its first check.
+  `ExternalShizukuBinderProvider` now receives the Binder in the main process
+  (storing it only; the embedded Binder is untouched) and
+  `ExternalShizukuBridgeClient` relays it before every call over a shared
+  binding that is released after 30 s idle.
+- **Routing.** `broadcastStartRoute` keeps Wireless ADB as the default and moves
+  the session to Shizuku when the embedded helper cannot be bound or reports a
+  missing tethering API (previously only for repair-eligible devices). Start
+  then guides the user through installing, starting and authorizing Shizuku,
+  retries automatically, and offers the Shizzi module repair when the
+  Shizuku-side check is still incomplete on an eligible Android 11/12 device.
+  The route is saved after a successful Shizuku start or a staged repair, and
+  the screen lets the user switch between the two routes manually.
+- Status polling no longer respawns a helper that just failed every 2.5 s.
+
+Not verified on physical devices from this change: compile, lint and unit tests
+only. Eligibility, pinned module, consent and staging rules are unchanged.
+
 ## Startup recovery follow-up (2.3.3)
 
 Comparison repeated against Shizzi `c22f24f577755fb5dd0414d2b4adc3199d5ef84d`.

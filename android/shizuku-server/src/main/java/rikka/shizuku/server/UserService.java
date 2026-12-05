@@ -14,6 +14,7 @@ import androidx.annotation.Nullable;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
 
@@ -68,16 +69,39 @@ public class UserService {
                     "createPackageContextAsUser", String.class, int.class, UserHandle.class)
                     .invoke(systemContext, pkg,
                             Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY, userHandle);
-            Field mPackageInfo = context.getClass().getDeclaredField("mPackageInfo");
-            mPackageInfo.setAccessible(true);
-            Object loadedApk = mPackageInfo.get(context);
-            Method makeApplication = loadedApk.getClass().getDeclaredMethod("makeApplication", boolean.class, Instrumentation.class);
-            Application application = (Application) makeApplication.invoke(loadedApk, true, null);
-            Field mInitialApplication = activityThread.getClass().getDeclaredField("mInitialApplication");
-            mInitialApplication.setAccessible(true);
-            mInitialApplication.set(activityThread, application);
+            // Upstream Shizuku (the server Shizzi runs on) hands the service this
+            // package context and never calls LoadedApk.makeApplication(). Some
+            // OEM ROMs patch makeApplicationInner() to compare a process name
+            // that is null in an app_process-started helper, so the Application
+            // bootstrap throws there. It stays the first choice for devices
+            // where it already works; any failure falls back to the upstream
+            // behaviour instead of aborting the whole UserService.
+            Context serviceContext = context;
+            ClassLoader classLoader = context.getClassLoader();
+            try {
+                Field mPackageInfo = context.getClass().getDeclaredField("mPackageInfo");
+                mPackageInfo.setAccessible(true);
+                Object loadedApk = mPackageInfo.get(context);
+                Method makeApplication = loadedApk.getClass().getDeclaredMethod("makeApplication", boolean.class, Instrumentation.class);
+                Application application = (Application) makeApplication.invoke(loadedApk, true, null);
+                if (application == null) {
+                    throw new IllegalStateException("makeApplication returned null");
+                }
+                Field mInitialApplication = activityThread.getClass().getDeclaredField("mInitialApplication");
+                mInitialApplication.setAccessible(true);
+                mInitialApplication.set(activityThread, application);
+                serviceContext = application;
+                if (application.getClassLoader() != null) {
+                    classLoader = application.getClassLoader();
+                }
+            } catch (Throwable bootstrapFailure) {
+                Throwable cause = bootstrapFailure instanceof InvocationTargetException
+                        && bootstrapFailure.getCause() != null
+                        ? bootstrapFailure.getCause() : bootstrapFailure;
+                Log.w(TAG, "Application bootstrap unavailable on this ROM; "
+                        + "continuing with the package context like upstream Shizuku: " + cause);
+            }
 
-            ClassLoader classLoader = application.getClassLoader();
             Class<?> serviceClass = classLoader.loadClass(cls);
             Constructor<?> constructorWithContext = null;
             try {
@@ -85,7 +109,7 @@ public class UserService {
             } catch (NoSuchMethodException | SecurityException ignored) {
             }
             if (constructorWithContext != null) {
-                service = (IBinder) constructorWithContext.newInstance(application);
+                service = (IBinder) constructorWithContext.newInstance(serviceContext);
             } else {
                 service = (IBinder) serviceClass.newInstance();
             }

@@ -97,13 +97,18 @@
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
+        <!--
+            Receives the external Shizuku manager's Binder in the long-lived main
+            process and only stores it. It is relayed to :external_shizuku on
+            every bridge call, so a recycled helper process never loses Shizuku
+            and the embedded server Binder in this process is never replaced.
+        -->
         <provider
-            android:name="rikka.shizuku.ShizukuProvider"
+            android:name=".ExternalShizukuBinderProvider"
             android:authorities="${applicationId}.shizuku"
             android:enabled="true"
             android:exported="true"
             android:multiprocess="false"
-            android:process=":external_shizuku"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <service
