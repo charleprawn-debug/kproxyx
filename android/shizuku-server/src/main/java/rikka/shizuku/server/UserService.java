@@ -4,7 +4,6 @@ import android.app.ActivityThread;
 import android.app.Application;
 import android.app.Instrumentation;
 import android.content.Context;
-import android.content.pm.ApplicationInfo;
 import android.ddm.DdmHandleAppName;
 import android.os.IBinder;
 import android.os.UserHandle;
@@ -72,16 +71,6 @@ public class UserService {
             Field mPackageInfo = context.getClass().getDeclaredField("mPackageInfo");
             mPackageInfo.setAccessible(true);
             Object loadedApk = mPackageInfo.get(context);
-
-            // Some OEMs patch LoadedApk.makeApplicationInner() to call
-            // Application.getProcessName().equals(packageName). A Shizuku
-            // UserService is started by app_process, without bindApplication(),
-            // so ActivityThread.mBoundApplication is normally null and
-            // getProcessName() returns null. Seed only the missing process
-            // metadata before makeApplication; keep processName distinct from
-            // the app package so OEM main-process-only optimizations are skipped.
-            initializeBoundApplication(activityThread, name, pkg);
-
             Method makeApplication = loadedApk.getClass().getDeclaredMethod("makeApplication", boolean.class, Instrumentation.class);
             Application application = (Application) makeApplication.invoke(loadedApk, true, null);
             Field mInitialApplication = activityThread.getClass().getDeclaredField("mInitialApplication");
@@ -106,38 +95,5 @@ public class UserService {
         }
 
         return new Pair<>(service, token);
-    }
-
-    private static void initializeBoundApplication(ActivityThread activityThread, String name, String packageName) {
-        try {
-            Field boundApplication = ActivityThread.class.getDeclaredField("mBoundApplication");
-            boundApplication.setAccessible(true);
-            if (boundApplication.get(activityThread) != null) return;
-
-            Class<?> appBindDataClass = Class.forName("android.app.ActivityThread$AppBindData");
-            Constructor<?> constructor = appBindDataClass.getDeclaredConstructor();
-            constructor.setAccessible(true);
-            Object appBindData = constructor.newInstance();
-
-            Field processName = appBindDataClass.getDeclaredField("processName");
-            processName.setAccessible(true);
-            String userServiceProcess = name;
-            if (userServiceProcess == null || userServiceProcess.equals(packageName)) {
-                userServiceProcess = packageName + ":user_service";
-            }
-            processName.set(appBindData, userServiceProcess);
-
-            // currentPackageName() expects appInfo when mBoundApplication is set.
-            // An empty ApplicationInfo preserves its previous null package result.
-            Field appInfo = appBindDataClass.getDeclaredField("appInfo");
-            appInfo.setAccessible(true);
-            appInfo.set(appBindData, new ApplicationInfo());
-
-            boundApplication.set(activityThread, appBindData);
-        } catch (Throwable failure) {
-            // Keep the standard Shizuku bootstrap available on Android versions
-            // whose ActivityThread internals do not expose these fields.
-            Log.w(TAG, "Unable to seed ActivityThread UserService process metadata", failure);
-        }
     }
 }
