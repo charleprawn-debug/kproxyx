@@ -23,8 +23,6 @@ internal object AdvancedOperationLog {
     private const val FILE_NAME = "advanced-operation.log"
     private const val EXIT_INFO_PREFS = "advanced_exit_info"
     private const val LAST_EXIT_TIMESTAMP = "last_exit_timestamp"
-    private const val MAX_ENTRY_CHARS = 32_768
-    private const val EXIT_TRACE_MAX_CHARS = 256_000
     private val lock = Any()
     private val crashHandlerInstalled = AtomicBoolean(false)
     private val writer = Executors.newSingleThreadExecutor { task ->
@@ -61,10 +59,11 @@ internal object AdvancedOperationLog {
     fun error(context: Context, message: String) = append(context, "ERR", message)
     fun singBox(context: Context, message: String) = append(context, "SINGBOX", message)
 
+    fun redactText(value: String): String = redact(value)
+
     fun exception(context: Context, stage: String, throwable: Throwable) {
         error(context, "$stage: ${throwable.javaClass.name}: ${throwable.message ?: "بلا تفاصيل"}")
         throwable.stackTraceToString()
-            .take(EXIT_TRACE_MAX_CHARS)
             .lineSequence()
             .forEach { append(context, "TRACE", it) }
     }
@@ -85,7 +84,6 @@ internal object AdvancedOperationLog {
         val safe = redact(message)
             .replace("\r", "\\r")
             .replace("\n", "\\n")
-            .take(MAX_ENTRY_CHARS)
         val line = "${timestamp()} [$level] $safe\n"
         writer.execute { writeLine(context, line) }
     }
@@ -96,7 +94,6 @@ internal object AdvancedOperationLog {
         val lines = buildList {
             add("$now [FATAL] Uncaught exception on thread '${thread.name}': ${redact(throwable.toString())}\n")
             throwable.stackTraceToString()
-                .take(EXIT_TRACE_MAX_CHARS)
                 .lineSequence()
                 .forEach { add("$now [TRACE] ${redact(it)}\n") }
         }
@@ -120,17 +117,11 @@ internal object AdvancedOperationLog {
             .onFailure { Log.e(TAG, "Unable to queue operation log sync", it) }
     }
 
-    fun readLines(context: Context, maxLines: Int = 800): List<String> = runCatching {
-        require(maxLines > 0) { "يجب أن يكون عدد أسطر السجل موجبًا." }
+    fun readLines(context: Context): List<String> = runCatching {
         writer.submit<List<String>> {
             synchronized(lock) {
                 val file = logFile(context).takeIf(File::exists) ?: return@synchronized emptyList()
-                val tail = ArrayDeque<String>(maxLines)
-                file.forEachLine(Charsets.UTF_8) { line ->
-                    if (tail.size == maxLines) tail.removeFirst()
-                    tail.addLast(line)
-                }
-                tail.toList()
+                file.readLines(Charsets.UTF_8)
             }
         }.get()
     }.onFailure { Log.e(TAG, "Unable to read operation log", it) }
@@ -183,7 +174,7 @@ internal object AdvancedOperationLog {
                 ) error(context, details) else info(context, details)
                 val trace = runCatching {
                     exit.traceInputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                }.getOrNull().orEmpty().take(EXIT_TRACE_MAX_CHARS)
+                }.getOrNull().orEmpty()
                 if (trace.isNotBlank()) {
                     trace.lineSequence().forEach { append(context, "EXIT_TRACE", it) }
                 }

@@ -38,8 +38,8 @@ public final class BroadcastUiMessages {
                 "تعذر إنشاء شبكة البث داخل النظام. تأكد من صلاحيات خدمة ADB.",
                 "Android could not create the sharing network. Check the ADB service permissions.");
         if ("DATAPATH_FAILED".equals(code)) return AppLanguageKt.tr(
-                "تعذر تحميل أو تشغيل محرك نقل بيانات البث. يلزم فحص سجل التشخيص.",
-                "The broadcast data engine could not load or start. Diagnostic logs are needed.");
+                "تعذر تشغيل محرك نقل بيانات البث. أعد المحاولة، وإذا تكررت المشكلة تواصل مع الدعم.",
+                "The broadcast data engine could not start. Retry, or contact support if the problem persists.");
         if ("VPN_FAILED".equals(code)) return AppLanguageKt.tr(
                 "تعذر ربط البث باتصال VPN. تحقق من اتصال VPN ثم أعد المحاولة.",
                 "Sharing could not attach to the VPN. Check the VPN connection and retry.");

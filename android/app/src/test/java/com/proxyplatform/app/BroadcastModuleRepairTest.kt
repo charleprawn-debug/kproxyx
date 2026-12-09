@@ -48,4 +48,25 @@ class BroadcastModuleRepairTest {
         assertSame(missingPreference, failure.capabilities)
         assertTrue(failure.canInstallModule)
     }
+
+    @Test fun `repair failure message preserves actual download or staging cause`() {
+        val failure = IllegalStateException(
+            "Android rejected the compatibility module",
+            IllegalArgumentException("INSTALL_FAILED_INVALID_APK"),
+        )
+
+        val arabic = broadcastRepairFailureMessage(failure, arabic = true)
+        val english = broadcastRepairFailureMessage(failure, arabic = false)
+
+        assertTrue(arabic.contains("INSTALL_FAILED_INVALID_APK"))
+        assertTrue(english.contains("Android rejected the compatibility module"))
+    }
+
+    @Test fun `repair failure message collapses whitespace and caps displayed details`() {
+        val failure = IllegalStateException("bad\n" + "x".repeat(500))
+        val message = broadcastRepairFailureMessage(failure, arabic = false)
+
+        assertFalse(message.contains('\n'))
+        assertTrue(message.length < 400)
+    }
 }
