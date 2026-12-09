@@ -15,9 +15,9 @@ internal fun broadcastRepairFailureMessage(failure: Throwable, arabic: Boolean):
         .ifBlank { failure.javaClass.simpleName }
 
     return if (arabic) {
-        "تعذر تجهيز تحديث التوافق. السبب: $detail. افتح سجل التشخيص أسفل الصفحة لعرض التفاصيل الكاملة."
+        "تعذر تجهيز تحديث التوافق. السبب: $detail."
     } else {
-        "Could not stage the compatibility update. Reason: $detail. Open the diagnostics log below for full details."
+        "Could not stage the compatibility update. Reason: $detail."
     }
 }
 

@@ -1,5 +1,12 @@
 # Broadcast compatibility and USB debugging setup
 
+## Customer-facing broadcast cleanup (2.3.5)
+
+- Removed the live operations terminal and its periodic diagnostics requests from the broadcast page. Internal diagnostics remain available to the implementation; no service lifecycle or routing behavior changed.
+- Removed user-facing Shizzi comparisons from compatibility guidance and system-update consent, and removed instructions pointing at the now-hidden log.
+- Kept hotspot controls, live device/traffic counters, Shizuku/ADB selection, explicit system-change consent, and manual reboot requirements.
+- No changes to startup networking or API endpoints: the owner deferred the Turkey/Egypt VPN report until an exact error is available.
+
 ## Adaptive Wireless ADB / Shizuku routing (2.3.4)
 
 Diagnosed from a device log where Shizzi worked and this app did not:

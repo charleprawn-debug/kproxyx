@@ -60,7 +60,6 @@ class BroadcastModuleRepairTest {
 
         assertTrue(arabic.contains("INSTALL_FAILED_INVALID_APK"))
         assertTrue(english.contains("Android rejected the compatibility module"))
-        assertTrue(english.contains("diagnostics log"))
     }
 
     @Test fun `repair failure message collapses whitespace and caps displayed details`() {
