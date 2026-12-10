@@ -1436,6 +1436,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    fun startMockLocationAndDisableDeveloperOptions() {
+        if (selectedSavedProxyId == null) {
+            featureStatus = LocalMessage("اختر بروكسيًا محفوظًا أولًا.", "Select a saved proxy first.")
+            return
+        }
+        featureLoading = true
+        featureStatus = LocalMessage("جارٍ إعداد الموقع الوهمي وإطفاء خيارات المطوّر عبر Wireless ADB…", "Preparing mock location and disabling Developer options via Wireless ADB…")
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                AdvancedMockDeveloperController.enableMockLocationAndDisableDeveloperOptions(context)
+            }
+            featureLoading = false
+            result.onSuccess {
+                featureStatus = LocalMessage(
+                    "نُفذ الأمر. سيحاول التطبيق الآن مطابقة الموقع مع البروكسي المحدد؛ قد يؤدي إطفاء خيارات المطوّر إلى قطع ADB أو إيقاف الموقع الوهمي.",
+                    "The command completed. The app will now try to match location to the selected proxy; disabling Developer options may disconnect ADB or stop mock location.",
+                )
+                startIndependentLocation()
+            }.onFailure {
+                featureStatus = LocalMessage("تعذر تنفيذ الأمر عبر Wireless ADB: ${it.message ?: "تحقق من اتصال ADB."}", "Could not run the command via Wireless ADB: ${it.message ?: "Check the ADB connection."}")
+            }
+        }
+    }
+
     fun stopIndependentLocation() {
         locationController.stop()
         FeatureProxyService.stop(context)
@@ -2000,6 +2024,18 @@ class MainActivity : ComponentActivity() {
                         featureStatus?.let { Text(it.text(), style = MaterialTheme.typography.bodySmall, color = if (it.ar.startsWith("تم")) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant) }
                         Text(tr("قبل التطبيق: اختر البروكسي من تبويب الاتصال، ثم تأكد من اختيار Kun cloak كتطبيق موقع وهمي من خيارات المطوّر.", "Before applying: select a proxy on the Connection tab, then select Kun cloak as the mock location app in Developer options."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         OutlinedButton(onClick = ::openMockLocationSettings, modifier = Modifier.fillMaxWidth(), enabled = !featureLoading) { Text(tr("فتح إعداد تطبيق الموقع الوهمي", "Open mock location app settings")) }
+                        OutlinedButton(
+                            onClick = ::startMockLocationAndDisableDeveloperOptions,
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = wirelessReady && selectedSavedProxyId != null && !featureLoading,
+                        ) {
+                            Text(tr("تشغيل الموقع الوهمي وإطفاء خيار المطوّر", "Start mock location & turn off Developer options"))
+                        }
+                        Text(
+                            tr("ينفذ أوامر AppOps للتطبيق ثم يطفئ خيارات المطوّر. قد ينقطع Wireless ADB أو يتوقف الموقع الوهمي بعد ذلك.", "Sets this app's mock-location AppOps, then turns off Developer options. Wireless ADB may disconnect and mock location may stop afterward."),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
