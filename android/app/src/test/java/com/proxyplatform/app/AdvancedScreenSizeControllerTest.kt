@@ -8,15 +8,8 @@ import org.junit.Test
 
 class AdvancedScreenSizeControllerTest {
     @Test
-    fun parsesPhysicalOnlyWmSizeOutput() {
-        val (physical, override) = AdvancedScreenSizeController.parseWmSizeOutput("Physical size: 1080x2400\n")
-        assertEquals(ScreenSize(1080, 2400), physical)
-        assertNull(override)
-    }
-
-    @Test
-    fun parsesPhysicalAndOverrideWmSizeOutput() {
-        val output = "Physical size: 1080x2400\nOverride size: 720x1600\n"
+    fun parsesPhysicalAndOverrideWmSizeOutputWithFlexibleSpacing() {
+        val output = "Physical size: 1080 x 2400\nOverride size: 720x1600\n"
         val (physical, override) = AdvancedScreenSizeController.parseWmSizeOutput(output)
         assertEquals(ScreenSize(1080, 2400), physical)
         assertEquals(ScreenSize(720, 1600), override)
@@ -25,104 +18,117 @@ class AdvancedScreenSizeControllerTest {
     @Test
     fun parsesWmDensityOutput() {
         val (physical, override) = AdvancedScreenSizeController.parseWmDensityOutput(
-            "Physical density: 440\nOverride density: 293\n"
+            "Physical density: 440\nOverride density: 270\n"
         )
         assertEquals(440, physical)
-        assertEquals(293, override)
+        assertEquals(270, override)
     }
 
     @Test
-    fun scalesDensityProportionallyAndClampsToSafeRange() {
-        val scaledDown = AdvancedScreenSizeController.computeScaledDensity(
-            physicalSize = ScreenSize(1080, 2400),
-            physicalDensity = 450,
-            targetSize = ScreenSize(720, 1600),
-        )
-        assertEquals(300, scaledDown)
+    fun matchesAspectRatioAndProducesEvenDimensions() {
+        val physicalPortrait = ScreenSize(1080, 2400) // 20:9
+        val hd = AdvancedScreenSizeController.computeAspectMatchedSize(physicalPortrait, 720)
+        assertEquals(ScreenSize(720, 1600), hd)
+        assertEquals(0, hd.width % 2)
+        assertEquals(0, hd.height % 2)
 
-        val clampedLow = AdvancedScreenSizeController.computeScaledDensity(
-            physicalSize = ScreenSize(2160, 4800),
-            physicalDensity = 400,
-            targetSize = ScreenSize(320, 720),
-        )
-        assertEquals(AdvancedScreenSizeController.MIN_DENSITY, clampedLow)
+        val qhd = AdvancedScreenSizeController.computeAspectMatchedSize(physicalPortrait, 1440)
+        assertEquals(ScreenSize(1440, 3200), qhd)
 
-        val clampedHigh = AdvancedScreenSizeController.computeScaledDensity(
-            physicalSize = ScreenSize(720, 1280),
-            physicalDensity = 320,
-            targetSize = ScreenSize(2160, 3840),
-        )
-        assertEquals(AdvancedScreenSizeController.MAX_DENSITY, clampedHigh)
+        val physicalLandscape = ScreenSize(2560, 1600)
+        val hdLandscape = AdvancedScreenSizeController.computeAspectMatchedSize(physicalLandscape, 800)
+        assertEquals(ScreenSize(1280, 800), hdLandscape)
     }
 
     @Test
-    fun validatesCustomSizeWithinSafeBounds() {
-        val ok = AdvancedScreenSizeController.validateCustomSize("1080", "2340")
-        assertTrue(ok.isSuccess)
-        assertEquals(ScreenSize(1080, 2340), ok.getOrThrow())
-
-        assertTrue(AdvancedScreenSizeController.validateCustomSize("100", "2000").isFailure)
-        assertTrue(AdvancedScreenSizeController.validateCustomSize("1080", "100").isFailure)
-        assertTrue(AdvancedScreenSizeController.validateCustomSize("abc", "1920").isFailure)
-        assertTrue(AdvancedScreenSizeController.validateCustomSize("5000", "2400").isFailure)
+    fun computesDensityForPhoneAndTabletProfiles() {
+        val fhd = ScreenSize(1080, 2400)
+        assertEquals(480, AdvancedScreenSizeController.computeDensityForSwDp(fhd, 360)) // compact phone
+        assertEquals(270, AdvancedScreenSizeController.computeDensityForSwDp(fhd, 640)) // mini tablet (sw640dp)
+        assertEquals(216, AdvancedScreenSizeController.computeDensityForSwDp(fhd, 800)) // full tablet (sw800dp)
     }
 
     @Test
-    fun buildsApplyCommandsWithScaledDensity() {
+    fun buildsPlanForTabletProfileWithOriginalResolution() {
         val current = DisplayMetricsInfo(
             physicalSize = ScreenSize(1080, 2400),
             overrideSize = null,
-            physicalDensity = 450,
+            physicalDensity = 440,
             overrideDensity = null,
         )
-        val commands = AdvancedScreenSizeController.buildApplyCommands(
-            target = ScreenSize(720, 1600),
-            current = current,
-            scaleDensity = true,
-        )
-        assertEquals(listOf("wm size 720x1600", "wm density 300"), commands)
+        val miniTablet = AdvancedScreenSizeController.deviceProfiles.first { it.id == "mini_tablet" }
+        val nativeRes = AdvancedScreenSizeController.resolutionTiers.first { it.id == "res_original" }
+
+        val plan = AdvancedScreenSizeController.buildProfileAndResolutionPlan(miniTablet, nativeRes, current)
+        assertTrue(plan.resetSize)
+        assertFalse(plan.resetDensity)
+        assertEquals(270, plan.targetDensity)
+        assertEquals(listOf("wm size reset", "wm density 270"), plan.toShellCommands())
     }
 
     @Test
-    fun buildsApplyCommandsWithoutDensityWhenDisabled() {
+    fun buildsPlanForTabletProfileWithHdResolution() {
         val current = DisplayMetricsInfo(
             physicalSize = ScreenSize(1080, 2400),
             overrideSize = null,
-            physicalDensity = 450,
+            physicalDensity = 440,
             overrideDensity = null,
         )
-        val commands = AdvancedScreenSizeController.buildApplyCommands(
-            target = ScreenSize(720, 1600),
-            current = current,
-            scaleDensity = false,
-        )
-        assertEquals(listOf("wm size 720x1600"), commands)
+        val miniTablet = AdvancedScreenSizeController.deviceProfiles.first { it.id == "mini_tablet" }
+        val hdRes = AdvancedScreenSizeController.resolutionTiers.first { it.id == "res_hd" }
+
+        val plan = AdvancedScreenSizeController.buildProfileAndResolutionPlan(miniTablet, hdRes, current)
+        assertFalse(plan.resetSize)
+        assertEquals(ScreenSize(720, 1600), plan.targetSize)
+        assertEquals(180, plan.targetDensity)
+        assertEquals(listOf("wm size 720x1600", "wm density 180"), plan.toShellCommands())
     }
 
     @Test
-    fun resetsWhenTargetMatchesPhysicalSize() {
+    fun buildsResetPlanForOriginalProfileAndOriginalResolution() {
         val current = DisplayMetricsInfo(
             physicalSize = ScreenSize(1080, 2400),
             overrideSize = ScreenSize(720, 1600),
-            physicalDensity = 450,
-            overrideDensity = 300,
+            physicalDensity = 440,
+            overrideDensity = 180,
         )
-        val commands = AdvancedScreenSizeController.buildApplyCommands(
-            target = ScreenSize(1080, 2400),
-            current = current,
-            scaleDensity = true,
-        )
-        assertEquals(listOf("wm size reset", "wm density reset"), commands)
+        val originalProfile = AdvancedScreenSizeController.deviceProfiles.first { it.id == "original" }
+        val originalRes = AdvancedScreenSizeController.resolutionTiers.first { it.id == "res_original" }
+
+        val plan = AdvancedScreenSizeController.buildProfileAndResolutionPlan(originalProfile, originalRes, current)
+        assertTrue(plan.resetSize)
+        assertTrue(plan.resetDensity)
+        assertNull(plan.targetSize)
+        assertNull(plan.targetDensity)
+        assertEquals(listOf("wm size reset", "wm density reset"), plan.toShellCommands())
     }
 
     @Test
-    fun presetsAreUniqueAndWithinSafeBounds() {
-        val ids = AdvancedScreenSizeController.presets.map { it.id }
-        assertEquals(ids.size, ids.toSet().size)
-        assertFalse(ids.isEmpty())
-        AdvancedScreenSizeController.presets.forEach { preset ->
-            assertTrue(preset.width in AdvancedScreenSizeController.MIN_WIDTH..AdvancedScreenSizeController.MAX_WIDTH)
-            assertTrue(preset.height in AdvancedScreenSizeController.MIN_HEIGHT..AdvancedScreenSizeController.MAX_HEIGHT)
-        }
+    fun validatesCustomSizeAndOptionalDensity() {
+        val okAutoDpi = AdvancedScreenSizeController.validateCustomInput("1081", "2401", "")
+        assertTrue(okAutoDpi.isSuccess)
+        val (size, dpi) = okAutoDpi.getOrThrow()
+        assertEquals(0, size.width % 2)
+        assertEquals(0, size.height % 2)
+        assertNull(dpi)
+
+        val okManualDpi = AdvancedScreenSizeController.validateCustomInput("1080", "2400", "320")
+        assertTrue(okManualDpi.isSuccess)
+        assertEquals(320, okManualDpi.getOrThrow().second)
+
+        assertTrue(AdvancedScreenSizeController.validateCustomInput("100", "2000", "").isFailure)
+        assertTrue(AdvancedScreenSizeController.validateCustomInput("1080", "2400", "50").isFailure)
+        assertTrue(AdvancedScreenSizeController.validateCustomInput("1080", "2400", "900").isFailure)
+    }
+
+    @Test
+    fun profilesAndResolutionTiersHaveUniqueIds() {
+        val profileIds = AdvancedScreenSizeController.deviceProfiles.map { it.id }
+        assertEquals(profileIds.size, profileIds.toSet().size)
+        assertFalse(profileIds.isEmpty())
+
+        val resIds = AdvancedScreenSizeController.resolutionTiers.map { it.id }
+        assertEquals(resIds.size, resIds.toSet().size)
+        assertFalse(resIds.isEmpty())
     }
 }
