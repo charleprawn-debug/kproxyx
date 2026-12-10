@@ -1290,6 +1290,8 @@ class MainActivity : ComponentActivity() {
         profileUpdates.next()
         profileMutationBusy = true
         error = null
+        ProxyVpnService.clearLastError(context)
+        ProxyLocalService.clearLastError(context)
         selectedSavedProxyId = profile.id
         protocol = profile.protocol
         host = profile.host
@@ -1767,6 +1769,8 @@ class MainActivity : ComponentActivity() {
     }
 
     fun stopVpn() {
+        error = null
+        ProxyVpnService.clearLastError(context)
         ProxyVpnService.stop(context)
         running = false
     }
@@ -1787,48 +1791,28 @@ class MainActivity : ComponentActivity() {
             return
         }
         error = null
-        checkingEndpoint = true
-        AdvancedOperationLog.info(
-            context,
-            "فحص البروكسي قبل بدء الوضع=${mode.uppercase()}، endpoint=$host:$parsedPort، protocol=${protocol.uppercase()}، auth=$auth، target=1.1.1.1:443، TCP/read timeout=${ProxyEndpointProbe.DEFAULT_TIMEOUT_MS}ms؛ لا تُسجّل كلمات المرور."
-        )
-        coroutineScope.launch {
-            // Independent TCP and optional UDP capability probes overlap.
-            // TCP remains mandatory; an unavailable UDP association never blocks TCP.
-            val (probe, udpSupported) = supervisorScope {
-            val tcp = async(Dispatchers.IO) {
-                ProxyEndpointProbe.check(
-                    host,
-                    parsedPort!!,
-                    protocol,
-                    if (auth) username else "",
-                    if (auth) password else "",
-                    trace = { stage -> AdvancedOperationLog.info(context, "فحص البروكسي: $stage") },
-                )
-            }
-            val udp = async(Dispatchers.IO) {
-                protocol == "socks5" && ProxyEndpointProbe.checkSocks5UdpAssociation(
-                    host, parsedPort!!, if (auth) username else "", if (auth) password else "",
-                    timeoutMs = 2500,
-                    trace = { stage -> AdvancedOperationLog.info(context, "فحص SOCKS5 UDP: $stage") },
-                ).isSuccess
-            }
-            tcp.await() to udp.await()
-            }
-            if (probe.isFailure) {
-                checkingEndpoint = false
-                val failure = probe.exceptionOrNull()
-                AdvancedOperationLog.exception(context, "فشل فحص البروكسي قبل إنشاء النفق؛ لم تتغير إعدادات Android", failure ?: IllegalStateException("سبب غير معروف"))
-                error = ProxyFailureMessages.connection(mode == "advanced", failure?.message)
-                return@launch
-            }
-
-            if (protocol == "socks5") {
+        ProxyVpnService.clearLastError(context)
+        ProxyLocalService.clearLastError(context)
+        if (protocol == "socks5") {
+            checkingEndpoint = true
+            coroutineScope.launch {
+                val udpSupported = withContext(Dispatchers.IO) {
+                    ProxyEndpointProbe.checkSocks5UdpAssociation(
+                        host,
+                        parsedPort!!,
+                        if (auth) username else "",
+                        if (auth) password else "",
+                        timeoutMs = 1500,
+                        trace = { stage -> AdvancedOperationLog.info(context, "فحص SOCKS5 UDP: $stage") },
+                    ).isSuccess
+                }
                 if (udpSupported) AdvancedOperationLog.info(context, "يدعم البروكسي UDP؛ سيتم تمرير WebRTC عبره.")
                 else AdvancedOperationLog.info(context, "لا يدعم البروكسي UDP أو لم يرد؛ سيتم تشغيل TCP فقط بدون رفض الاتصال.")
+                checkingEndpoint = false
+                if (mode == "vpn") requestStartVpn(udpSupported) else requestStartAdvanced(udpSupported)
             }
-            checkingEndpoint = false
-            if (mode == "vpn") requestStartVpn(udpSupported) else requestStartAdvanced(udpSupported)
+        } else {
+            if (mode == "vpn") requestStartVpn(false) else requestStartAdvanced(false)
         }
     }
 
