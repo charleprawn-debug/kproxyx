@@ -1973,7 +1973,7 @@ class MainActivity : ComponentActivity() {
 
         if (featureTab == "advanced") item {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                PageHeading(tr("إعدادات مستقلة", "Independent settings"), tr("خيارات متقدمة", "Advanced options"), tr("طبّق المنطقة الزمنية أو الموقع الوهمي كخدمة مستقلة عن تشغيل البروكسي.", "Apply a time zone or mock location independently of the proxy."))
+                PageHeading(tr("إعدادات مستقلة", "Independent settings"), tr("خيارات متقدمة", "Advanced options"), tr("طبّق المنطقة الزمنية أو الموقع الوهمي أو حجم الشاشة كإعدادات مستقلة عن تشغيل البروكسي.", "Apply a time zone, mock location, or screen size independently of the proxy."))
                 if (!wirelessReady) {
                     AdbRequiredPanel(
                         modifier = Modifier.fillMaxWidth(),
@@ -1982,6 +1982,11 @@ class MainActivity : ComponentActivity() {
                         onGoToAdb = onGoToAdb,
                     )
                 }
+                AdvancedScreenSizeCard(
+                    context = context,
+                    wirelessReady = wirelessReady,
+                    busyExternally = featureLoading,
+                )
                 KUNCard {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(tr("المنطقة الزمنية", "Time zone"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
