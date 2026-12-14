@@ -35,6 +35,7 @@ class ProxyLocalService : Service(), CommandServerHandler {
     private var setupReady = false
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var destroyed = false
+    @Volatile private var tunnelStopped = false
 
     override fun onCreate() {
         super.onCreate()
@@ -130,7 +131,9 @@ class ProxyLocalService : Service(), CommandServerHandler {
 
     override fun onDestroy() {
         destroyed = true
-        worker.execute { stopTunnel() }
+        // onDestroy can race with an already queued stop request. Cleanup is
+        // idempotent, and a rejected task must never crash the app process.
+        runCatching { worker.execute { stopTunnel() } }
         worker.shutdown()
         super.onDestroy()
     }
@@ -150,7 +153,10 @@ class ProxyLocalService : Service(), CommandServerHandler {
         }
     }
 
+    @Synchronized
     private fun stopTunnel(clearError: Boolean = false) {
+        if (tunnelStopped) return
+        tunnelStopped = true
         AdvancedOperationLog.info(this, "إغلاق خدمة sing-box والبروكسي المحلي.")
         runCatching { commandServer?.closeService() }
         runCatching { commandServer?.close() }
@@ -283,7 +289,11 @@ class ProxyLocalService : Service(), CommandServerHandler {
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, ProxyLocalService::class.java))
+            // Serialize shutdown with tunnel startup and firewall work instead
+            // of destroying the service while its worker is still active.
+            context.startService(
+                Intent(context, ProxyLocalService::class.java).setAction(ACTION_STOP)
+            )
         }
     }
 }
