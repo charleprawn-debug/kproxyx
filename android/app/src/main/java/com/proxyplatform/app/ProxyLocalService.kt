@@ -56,7 +56,12 @@ class ProxyLocalService : Service(), CommandServerHandler {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Root dialogs/firewall commands must never block Android's main thread.
         worker.execute {
-            if (!destroyed) startTunnel(intent)
+            if (!destroyed) {
+                // The same Service instance may receive another start before
+                // Android completes its previous stopSelf/onDestroy cycle.
+                if (intent?.action != ACTION_STOP) tunnelStopped = false
+                startTunnel(intent)
+            }
         }
         // Never restart without credentials or silently restart without protection.
         return START_NOT_STICKY
@@ -289,11 +294,9 @@ class ProxyLocalService : Service(), CommandServerHandler {
         }
 
         fun stop(context: Context) {
-            // Serialize shutdown with tunnel startup and firewall work instead
-            // of destroying the service while its worker is still active.
-            context.startService(
-                Intent(context, ProxyLocalService::class.java).setAction(ACTION_STOP)
-            )
+            // Stop the existing foreground service without starting a new one;
+            // onDestroy queues its cleanup on the service's serialized worker.
+            context.stopService(Intent(context, ProxyLocalService::class.java))
         }
     }
 }
