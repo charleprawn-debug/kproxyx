@@ -75,6 +75,7 @@ internal object RootWebRtcController {
         // Drain concurrently: waiting before reading can deadlock on a full pipe.
         val output = StringBuilder()
         val process = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
+        runCatching { process.outputStream.close() }
         val reader = Thread {
             runCatching {
                 process.inputStream.bufferedReader().useLines { lines ->

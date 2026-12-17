@@ -1725,21 +1725,39 @@ class MainActivity : ComponentActivity() {
         AdvancedOperationLog.info(context, "========== طلب إيقاف البروكسي المتقدم ==========")
         val expectedProxy = "127.0.0.1:${ProxyLocalService.localPort(context)}"
         coroutineScope.launch(Dispatchers.IO) {
-            val proxyRestore = AdvancedSystemProxy.restore(context, expectedProxy)
-            // Restore even when ADB is unavailable; do not strand a device-wide firewall.
-            val firewallRestore = RootWebRtcController.restore(context)
-            val restoreResult = if (proxyRestore.isFailure) proxyRestore else firewallRestore
-            withContext(Dispatchers.Main) {
-                firewallPending = RootWebRtcController.hasPendingRestore(context)
-                stopping = false
+            try {
+                // Remove our device-wide firewall first so it cannot block ADB
+                // reconnection or strand traffic if proxy restoration fails.
+                val firewallRestore = RootWebRtcController.restore(context)
+                val proxyRestore = AdvancedSystemProxy.restore(context, expectedProxy)
+                val restoreResult = if (proxyRestore.isFailure) proxyRestore else firewallRestore
                 if (restoreResult.isSuccess) {
-                    AdvancedOperationLog.output(context, "استُعيد بروكسي Android؛ جارٍ إيقاف خدمة البروكسي المحلي.")
-                    api.resetNetworkConnections()
-                    ProxyLocalService.stop(context)
-                    running = false
-                } else {
-                    AdvancedOperationLog.error(context, "تعذر إيقاف آمن: فشلت استعادة إعدادات البروكسي.")
-                    error = ProxyFailureMessages.advancedRestore(restoreResult.exceptionOrNull()?.message)
+                    // Closing pooled TLS sockets writes close_notify and must
+                    // stay off Android's main thread to avoid NetworkOnMainThreadException.
+                    runCatching { api.resetNetworkConnections() }
+                }
+                withContext(Dispatchers.Main) {
+                    firewallPending = RootWebRtcController.hasPendingRestore(context)
+                    if (restoreResult.isSuccess) {
+                        AdvancedOperationLog.output(context, "استُعيد بروكسي Android؛ جارٍ إيقاف خدمة البروكسي المحلي.")
+                        runCatching { ProxyLocalService.stop(context) }.onFailure {
+                            AdvancedOperationLog.exception(context, "تعذر إرسال طلب إيقاف خدمة البروكسي المحلي", it)
+                        }
+                        running = false
+                        error = null
+                    } else {
+                        AdvancedOperationLog.error(context, "تعذر إيقاف آمن: فشلت استعادة إعدادات البروكسي.")
+                        error = ProxyFailureMessages.advancedRestore(restoreResult.exceptionOrNull()?.message)
+                    }
+                    stopping = false
+                }
+            } catch (failure: Exception) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                AdvancedOperationLog.exception(context, "خطأ غير متوقع أثناء إيقاف البروكسي المتقدم", failure)
+                withContext(Dispatchers.Main) {
+                    firewallPending = RootWebRtcController.hasPendingRestore(context)
+                    error = ProxyFailureMessages.advancedRestore(failure.message)
+                    stopping = false
                 }
             }
         }

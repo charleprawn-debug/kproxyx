@@ -54,14 +54,30 @@ class ProxyLocalService : Service(), CommandServerHandler {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Root dialogs/firewall commands must never block Android's main thread.
-        worker.execute {
-            if (!destroyed) {
-                // The same Service instance may receive another start before
-                // Android completes its previous stopSelf/onDestroy cycle.
-                if (intent?.action != ACTION_STOP) tunnelStopped = false
-                startTunnel(intent)
+        if (intent?.action != ACTION_STOP) {
+            runCatching {
+                startForegroundCompat(tr("جارٍ تجهيز البروكسي المحلي", "Preparing the local proxy"))
+            }.onFailure { error ->
+                Log.e(tag, "Foreground promotion failed", error)
+                AdvancedOperationLog.exception(this, "تعذر ترقية خدمة البروكسي إلى خدمة أمامية", error)
+                recordError("تعذر تشغيل خدمة البروكسي المحلي: ${error.rootCauseMessage()}")
+                runCatching { stopSelf() }
+                return START_NOT_STICKY
             }
+        }
+        // Root dialogs/firewall commands must never block Android's main thread.
+        runCatching {
+            worker.execute {
+                if (!destroyed) {
+                    // The same Service instance may receive another start before
+                    // Android completes its previous stopSelf/onDestroy cycle.
+                    if (intent?.action != ACTION_STOP) tunnelStopped = false
+                    startTunnel(intent)
+                }
+            }
+        }.onFailure { error ->
+            Log.w(tag, "Ignoring start command after worker shutdown", error)
+            AdvancedOperationLog.exception(this, "تجاهل طلب خدمة البروكسي بعد إغلاق العامل", error)
         }
         // Never restart without credentials or silently restart without protection.
         return START_NOT_STICKY
@@ -163,9 +179,10 @@ class ProxyLocalService : Service(), CommandServerHandler {
         if (tunnelStopped) return
         tunnelStopped = true
         AdvancedOperationLog.info(this, "إغلاق خدمة sing-box والبروكسي المحلي.")
-        runCatching { commandServer?.closeService() }
-        runCatching { commandServer?.close() }
+        val server = commandServer
         commandServer = null
+        runCatching { server?.closeService() }
+        runCatching { server?.close() }
         val restore = RootWebRtcController.restore(this)
         val editor = getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_RUNNING, false)
         if (restore.isFailure) {
@@ -175,8 +192,8 @@ class ProxyLocalService : Service(), CommandServerHandler {
         } else if (clearError) editor.remove(KEY_ERROR)
         editor.apply()
         AdvancedOperationLog.output(this, "أُغلقت خدمة البروكسي المحلي.")
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching { stopSelf() }
     }
 
     private fun recordError(message: String) {
@@ -240,7 +257,7 @@ class ProxyLocalService : Service(), CommandServerHandler {
         SystemProxyStatus().apply { available = false; enabled = false }
     override fun serviceReload() = Unit
     override fun serviceStop() {
-        if (!worker.isShutdown) worker.execute { stopTunnel() }
+        runCatching { worker.execute { stopTunnel() } }
     }
     override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
     override fun triggerNativeCrash() = Unit
