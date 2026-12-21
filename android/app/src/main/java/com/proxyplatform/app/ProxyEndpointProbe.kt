@@ -42,7 +42,7 @@ internal object ProxyEndpointProbe {
         trace: (String) -> Unit = {},
     ): Result<Unit> = runCatching {
         validateEndpoint(host, port, timeoutMs)
-        require(protocol == "http" || protocol == "socks5") { tr("بروتوكول البروكسي غير مدعوم.", "The proxy protocol is not supported.") }
+        require(protocol == "http" || protocol == "socks5" || protocol == "vless") { tr("بروتوكول البروكسي غير مدعوم.", "The proxy protocol is not supported.") }
         require((username.isBlank() && password.isBlank()) || (username.isNotBlank() && password.isNotEmpty())) {
             tr("أدخل اسم المستخدم وكلمة المرور معًا، أو أوقف المصادقة.", "Authentication failed: enter both the username and password, or disable authentication.")
         }
@@ -55,9 +55,10 @@ internal object ProxyEndpointProbe {
             when (protocol) {
                 "http" -> checkHttpConnect(socket, username, password, trace)
                 "socks5" -> checkSocks5Connect(socket, username, password, trace)
+                "vless" -> trace("وصل منفذ خادم VLESS عبر TCP؛ المصافحة وتدفق النقل يتحقق منهما sing-box عند بدء الاتصال.")
                 else -> error(tr("بروتوكول البروكسي غير مدعوم.", "The proxy protocol is not supported."))
             }
-            trace("نجح handshake البروكسي ونفق الإنترنت.")
+            if (protocol != "vless") trace("نجح handshake البروكسي ونفق الإنترنت.")
         }
     }
 

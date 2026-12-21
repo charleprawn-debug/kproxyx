@@ -64,7 +64,7 @@ class FeatureProxyService : Service(), CommandServerHandler {
         val protocol = intent?.getStringExtra(EXTRA_PROTOCOL).orEmpty().lowercase()
         val username = intent?.getStringExtra(EXTRA_USERNAME)?.trim().orEmpty()
         val password = intent?.getStringExtra(EXTRA_PASSWORD).orEmpty()
-        if (host.isBlank() || port !in 1..65535 || protocol !in setOf("http", "socks", "socks5")) {
+        if (host.isBlank() || port !in 1..65535 || protocol !in setOf("http", "socks", "socks5", "vless")) {
             recordError(tr("بيانات بروكسي الميزات غير صالحة.", "The features proxy details are invalid."))
             stopSelf()
             return

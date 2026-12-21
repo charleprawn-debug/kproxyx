@@ -208,7 +208,7 @@ class ProxyProfileStore(context: Context) : SQLiteOpenHelper(
             "id", "name", "protocol", "host", "port", "auth_required",
             "username_cipher", "password_cipher", "is_selected", "created_at", "updated_at",
         )
-        val SUPPORTED_PROTOCOLS = setOf("http", "socks5")
+        val SUPPORTED_PROTOCOLS = setOf("http", "socks5", "vless")
     }
 }
 

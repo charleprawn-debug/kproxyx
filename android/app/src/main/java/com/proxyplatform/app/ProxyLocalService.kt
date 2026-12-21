@@ -100,7 +100,7 @@ class ProxyLocalService : Service(), CommandServerHandler {
         val blockWebRtc = intent?.getBooleanExtra(EXTRA_BLOCK_WEBRTC, false) ?: false
         val allowUdp = intent?.getBooleanExtra(EXTRA_ALLOW_UDP, false) ?: false
 
-        if (host.isBlank() || port !in 1..65535 || protocol !in setOf("http", "socks", "socks5")) {
+        if (host.isBlank() || port !in 1..65535 || protocol !in setOf("http", "socks", "socks5", "vless")) {
             AdvancedOperationLog.error(this, "بيانات upstream غير صالحة؛ لا تُسجّل بيانات الاعتماد.")
             recordError("أدخل مضيف البروكسي والمنفذ والبروتوكول بشكل صحيح.")
             stopSelf()

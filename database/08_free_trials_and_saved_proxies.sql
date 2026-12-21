@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS public.user_saved_proxies (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
   name VARCHAR(120) NOT NULL,
-  protocol VARCHAR(20) NOT NULL CHECK (protocol IN ('http', 'socks5')),
+  protocol VARCHAR(20) NOT NULL CHECK (protocol IN ('http', 'socks5', 'vless')),
   host VARCHAR(255) NOT NULL,
   port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
   auth_required BOOLEAN NOT NULL DEFAULT FALSE,
