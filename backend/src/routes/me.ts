@@ -106,7 +106,7 @@ router.post('/saved-proxies', async (req, res) => {
   const authRequired = req.body?.authenticationRequired === true;
   const username = String(req.body?.username ?? '');
   const password = String(req.body?.password ?? '');
-  if (!name || name.length > 120 || !['http', 'socks5'].includes(protocol) || !host || host.length > 255 || !Number.isInteger(port) || port < 1 || port > 65535 || (authRequired && (!username || !password))) return res.status(400).json({ error: { code: 'SAVED_PROXY_VALIDATION_FAILED', message: localizeError(req, res, 'بيانات البروكسي غير صالحة.') } });
+  if (!name || name.length > 120 || !['http', 'socks5', 'vless'].includes(protocol) || !host || host.length > 255 || !Number.isInteger(port) || port < 1 || port > 65535 || (authRequired && (!username || !password))) return res.status(400).json({ error: { code: 'SAVED_PROXY_VALIDATION_FAILED', message: localizeError(req, res, 'بيانات البروكسي غير صالحة.') } });
   let id = typeof req.body?.id === 'string' && req.body.id ? req.body.id : crypto.randomUUID();
   if (req.body?.id) {
     const { data: existing, error: lookupError } = await supabaseAdmin.from('user_saved_proxies').select('id,user_id').eq('id', id).maybeSingle();

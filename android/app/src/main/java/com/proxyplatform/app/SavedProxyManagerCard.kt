@@ -58,6 +58,7 @@ internal fun SavedProxyManagerCard(
     var editorAuth by remember { mutableStateOf(false) }
     var editorUsername by remember { mutableStateOf("") }
     var editorPassword by remember { mutableStateOf("") }
+    var editorVlessLink by remember { mutableStateOf("") }
     var editorError by remember { mutableStateOf<(() -> String)?>(null) }
     var profileToDelete by remember { mutableStateOf<SavedProxy?>(null) }
     val selected = profiles.firstOrNull { it.id == selectedId }
@@ -71,6 +72,7 @@ internal fun SavedProxyManagerCard(
         editorAuth = false
         editorUsername = ""
         editorPassword = ""
+        editorVlessLink = ""
         editorError = null
         editorOpen = true
     }
@@ -84,6 +86,7 @@ internal fun SavedProxyManagerCard(
         editorAuth = profile.authenticationRequired
         editorUsername = profile.username
         editorPassword = profile.password
+        editorVlessLink = if (profile.protocol == "vless") profile.password else ""
         editorError = null
         editorOpen = true
     }
@@ -266,8 +269,12 @@ internal fun SavedProxyManagerCard(
                             label = { Text("HTTP") },
                             enabled = enabled,
                         )
+                        FilterChip(selected = editorProtocol == "vless", onClick = { editorProtocol = "vless" }, label = { Text("VLESS") }, enabled = enabled)
                     }
-                    OutlinedTextField(
+                    if (editorProtocol == "vless") {
+                        OutlinedTextField(value = editorVlessLink, onValueChange = { editorVlessLink = it.trim(); editorError = null }, modifier = Modifier.fillMaxWidth(), label = { Text(tr("رابط VLESS الكامل", "Full VLESS share link")) }, placeholder = { Text("vless://UUID@host:port?security=tls&...") }, textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr), minLines = 3, enabled = enabled, shape = RoundedCornerShape(14.dp))
+                    }
+                    if (editorProtocol != "vless") OutlinedTextField(
                         value = editorHost,
                         onValueChange = { editorHost = it.trim(); editorError = null },
                         modifier = Modifier.fillMaxWidth(),
@@ -277,7 +284,7 @@ internal fun SavedProxyManagerCard(
                         enabled = enabled,
                         shape = RoundedCornerShape(14.dp),
                     )
-                    OutlinedTextField(
+                    if (editorProtocol != "vless") OutlinedTextField(
                         value = editorPort,
                         onValueChange = { editorPort = it.filter { digit -> digit in '0'..'9' }.take(5); editorError = null },
                         modifier = Modifier.fillMaxWidth(),
@@ -288,11 +295,11 @@ internal fun SavedProxyManagerCard(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         shape = RoundedCornerShape(14.dp),
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (editorProtocol != "vless") Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = editorAuth, onCheckedChange = { editorAuth = it; editorError = null }, enabled = enabled)
                         Text(tr("يتطلب اسم مستخدم وكلمة مرور", "Requires a username and password"), style = MaterialTheme.typography.bodyMedium)
                     }
-                    if (editorAuth) {
+                    if (editorAuth && editorProtocol != "vless") {
                         OutlinedTextField(
                             value = editorUsername,
                             onValueChange = { editorUsername = it; editorError = null },
@@ -321,10 +328,12 @@ internal fun SavedProxyManagerCard(
             confirmButton = {
                 Button(
                     onClick = {
-                        val parsedPort = editorPort.toIntOrNull()
+                        val parsedLink = if (editorProtocol == "vless") runCatching { VlessShareLink.parse(editorVlessLink) }.getOrNull() else null
+                        val parsedPort = if (editorProtocol == "vless") parsedLink?.port else editorPort.toIntOrNull()
                         editorError = when {
                             profileName.isBlank() -> { { tr("أدخل اسمًا يميّز هذا البروكسي.", "Enter a name to identify this proxy.") } }
-                            editorHost.isBlank() -> { { tr("أدخل عنوان خادم البروكسي.", "Enter the proxy server address.") } }
+                            editorProtocol == "vless" && parsedLink == null -> { { runCatching { VlessShareLink.parse(editorVlessLink) }.exceptionOrNull()?.message ?: tr("أدخل رابط VLESS صالحًا.", "Enter a valid VLESS link.") } }
+                            editorProtocol != "vless" && editorHost.isBlank() -> { { tr("أدخل عنوان خادم البروكسي.", "Enter the proxy server address.") } }
                             parsedPort == null || parsedPort !in 1..65535 -> { { tr("أدخل منفذًا بين 1 و65535.", "Enter a port between 1 and 65535.") } }
                             editorAuth && editorUsername.isBlank() -> { { tr("أدخل اسم المستخدم المطلوب للمصادقة.", "Enter the username required for authentication.") } }
                             editorAuth && editorPassword.isEmpty() -> { { tr("أدخل كلمة المرور المطلوبة للمصادقة.", "Enter the password required for authentication.") } }
@@ -336,11 +345,11 @@ internal fun SavedProxyManagerCard(
                                     id = editingId.orEmpty(),
                                     name = profileName.trim(),
                                     protocol = editorProtocol,
-                                    host = editorHost.trim(),
+                                    host = parsedLink?.host ?: editorHost.trim(),
                                     port = parsedPort!!,
-                                    authenticationRequired = editorAuth,
-                                    username = if (editorAuth) editorUsername else "",
-                                    password = if (editorAuth) editorPassword else "",
+                                    authenticationRequired = if (editorProtocol == "vless") true else editorAuth,
+                                    username = if (editorProtocol == "vless") parsedLink!!.uuid else if (editorAuth) editorUsername else "",
+                                    password = if (editorProtocol == "vless") editorVlessLink else if (editorAuth) editorPassword else "",
                                 ),
                             )
                             editorOpen = false

@@ -18,18 +18,18 @@ object SingBoxConfig {
         allowUdp: Boolean = false,
         configFileName: String = CONFIG_FILE,
     ): File {
-        val outbound = JSONObject()
+        val outbound = if (protocol == "vless") VlessShareLink.outbound(password, username, host, port) else JSONObject()
             .put("type", if (protocol == "socks5") "socks" else protocol)
             .put("tag", "proxy")
             .put("server", host)
             .put("server_port", port)
             // TCP-only providers remain usable; when UDP ASSOCIATE succeeds,
             // the network field is omitted so sing-box can relay TCP and UDP.
-        if (protocol in setOf("vmess", "vless", "trojan", "shadowsocks")) {
+        if (protocol in setOf("vmess", "trojan", "shadowsocks") || (protocol == "vless" && runCatching { !VlessShareLink.hasFlow(password) }.getOrDefault(true))) {
             outbound.put("multiplex", JSONObject().put("enabled", true).put("protocol", "smux").put("max_connections", 4))
         }
-        if (!allowUdp || blockWebRtc) outbound.put("network", "tcp")
-        if (username.isNotBlank()) {
+        if (protocol != "vless" && (!allowUdp || blockWebRtc)) outbound.put("network", "tcp")
+        if (protocol != "vless" && username.isNotBlank()) {
             outbound.put("username", username)
             outbound.put("password", password)
         }
@@ -81,16 +81,16 @@ object SingBoxConfig {
         blockWebRtc: Boolean = false,
         allowUdp: Boolean = false,
     ): File {
-        val outbound = JSONObject()
+        val outbound = if (protocol == "vless") VlessShareLink.outbound(password, username, host, port) else JSONObject()
             .put("type", if (protocol == "socks5") "socks" else protocol)
             .put("tag", "proxy")
             .put("server", host)
             .put("server_port", port)
-        if (protocol in setOf("vmess", "vless", "trojan", "shadowsocks")) {
+        if (protocol in setOf("vmess", "trojan", "shadowsocks") || (protocol == "vless" && runCatching { !VlessShareLink.hasFlow(password) }.getOrDefault(true))) {
             outbound.put("multiplex", JSONObject().put("enabled", true).put("protocol", "smux").put("max_connections", 4))
         }
-        if (!allowUdp) outbound.put("network", "tcp")
-        if (username.isNotBlank()) {
+        if (protocol != "vless" && !allowUdp) outbound.put("network", "tcp")
+        if (protocol != "vless" && username.isNotBlank()) {
             outbound.put("username", username)
             outbound.put("password", password)
         }
